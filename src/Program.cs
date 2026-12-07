@@ -314,7 +314,10 @@ namespace AIQuotaHUD
                 {
                     Directory.CreateDirectory(outputDir);
                 }
-                string outPath = Path.Combine(outputDir, "preview.png");
+                string previewPath = Path.Combine(outputDir, "preview.png");
+                string tabsPath = Path.Combine(outputDir, "demo-tabs.png");
+                string statesPath = Path.Combine(outputDir, "demo-states.png");
+                string desktopPath = Path.Combine(outputDir, "demo-desktop.png");
 
                 Application app = new Application();
                 app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -330,7 +333,7 @@ namespace AIQuotaHUD
                 hud.UpdateSnapshot(MultiQuotaSnapshot.CreateDemo());
 
                 DispatcherTimer safetyTimer = new DispatcherTimer();
-                safetyTimer.Interval = TimeSpan.FromMilliseconds(5000);
+                safetyTimer.Interval = TimeSpan.FromMilliseconds(10000);
                 safetyTimer.Tick += delegate
                 {
                     safetyTimer.Stop();
@@ -339,57 +342,110 @@ namespace AIQuotaHUD
                 };
                 safetyTimer.Start();
 
+                Drawing.Bitmap expandedDemoBmp = null;
+                Drawing.Bitmap compactDemoBmp = null;
+                Drawing.Bitmap agyTabBmp = null;
+                Drawing.Bitmap claudeTabBmp = null;
+                Drawing.Bitmap codexTabBmp = null;
+                Drawing.Bitmap alertsBmp = null;
+                Drawing.Bitmap setupBmp = null;
+                Drawing.Bitmap compactLiveBmp = null;
+
                 hud.Loaded += delegate
                 {
-                    DispatcherTimer step1Timer = new DispatcherTimer();
-                    step1Timer.Interval = TimeSpan.FromMilliseconds(250);
-                    step1Timer.Tick += delegate
+                    int step = 0;
+                    DispatcherTimer stepTimer = new DispatcherTimer();
+                    stepTimer.Interval = TimeSpan.FromMilliseconds(160);
+                    stepTimer.Tick += delegate
                     {
-                        step1Timer.Stop();
-                        Drawing.Bitmap expandedBmp = null;
                         try
                         {
                             hud.UpdateLayout();
-                            UIElement contentElem = hud.Content as UIElement;
-                            expandedBmp = CaptureElementToBitmap(contentElem);
+                            UIElement elem = hud.Content as UIElement;
 
-                            hud.SetCompactMode(true);
-                            hud.UpdateLayout();
-
-                            DispatcherTimer step2Timer = new DispatcherTimer();
-                            step2Timer.Interval = TimeSpan.FromMilliseconds(200);
-                            step2Timer.Tick += delegate
+                            if (step == 0)
                             {
-                                step2Timer.Stop();
-                                Drawing.Bitmap compactBmp = null;
-                                try
-                                {
-                                    hud.UpdateLayout();
-                                    UIElement compactElem = hud.Content as UIElement;
-                                    compactBmp = CaptureElementToBitmap(compactElem);
-                                    ComposeShowcaseBanner(expandedBmp, compactBmp, outPath);
-                                    exitCode = File.Exists(outPath) ? 0 : 1;
-                                }
-                                finally
-                                {
-                                    if (compactBmp != null) compactBmp.Dispose();
-                                    if (expandedBmp != null) expandedBmp.Dispose();
-                                    safetyTimer.Stop();
-                                    hud.Close();
-                                    app.Shutdown();
-                                }
-                            };
-                            step2Timer.Start();
+                                expandedDemoBmp = CaptureElementToBitmap(elem);
+                                hud.SetCompactMode(true);
+                                step = 1;
+                            }
+                            else if (step == 1)
+                            {
+                                compactDemoBmp = CaptureElementToBitmap(elem);
+                                hud.SetCompactMode(false);
+                                hud.SelectTab("Antigravity");
+                                step = 2;
+                            }
+                            else if (step == 2)
+                            {
+                                agyTabBmp = CaptureElementToBitmap(elem);
+                                hud.SelectTab("Claude");
+                                step = 3;
+                            }
+                            else if (step == 3)
+                            {
+                                claudeTabBmp = CaptureElementToBitmap(elem);
+                                hud.SelectTab("Codex");
+                                step = 4;
+                            }
+                            else if (step == 4)
+                            {
+                                codexTabBmp = CaptureElementToBitmap(elem);
+                                settings.DemoMode = false;
+                                hud.SelectTab("All");
+                                hud.ApplySettingsToVisuals();
+                                hud.UpdateSnapshot(CreateAlertSampleSnapshot());
+                                step = 5;
+                            }
+                            else if (step == 5)
+                            {
+                                alertsBmp = CaptureElementToBitmap(elem);
+                                hud.UpdateSnapshot(CreateSetupSampleSnapshot());
+                                step = 6;
+                            }
+                            else if (step == 6)
+                            {
+                                setupBmp = CaptureElementToBitmap(elem);
+                                hud.SetCompactMode(true);
+                                hud.UpdateSnapshot(CreateLiveSampleSnapshot());
+                                step = 7;
+                            }
+                            else
+                            {
+                                stepTimer.Stop();
+                                compactLiveBmp = CaptureElementToBitmap(elem);
+
+                                ComposeShowcaseBanner(expandedDemoBmp, compactDemoBmp, previewPath);
+                                ComposeTabsBanner(agyTabBmp, claudeTabBmp, codexTabBmp, tabsPath);
+                                ComposeStatesBanner(alertsBmp, setupBmp, statesPath);
+                                ComposeDesktopMockup(compactLiveBmp, desktopPath);
+
+                                bool allOk = File.Exists(previewPath) &&
+                                             File.Exists(tabsPath) &&
+                                             File.Exists(statesPath) &&
+                                             File.Exists(desktopPath);
+                                exitCode = allOk ? 0 : 1;
+
+                                DisposeBitmaps(
+                                    expandedDemoBmp, compactDemoBmp, agyTabBmp, claudeTabBmp,
+                                    codexTabBmp, alertsBmp, setupBmp, compactLiveBmp);
+                                safetyTimer.Stop();
+                                hud.Close();
+                                app.Shutdown();
+                            }
                         }
                         catch
                         {
-                            if (expandedBmp != null) expandedBmp.Dispose();
+                            stepTimer.Stop();
+                            DisposeBitmaps(
+                                expandedDemoBmp, compactDemoBmp, agyTabBmp, claudeTabBmp,
+                                codexTabBmp, alertsBmp, setupBmp, compactLiveBmp);
                             safetyTimer.Stop();
-                            hud.Close();
+                            try { hud.Close(); } catch { }
                             app.Shutdown();
                         }
                     };
-                    step1Timer.Start();
+                    stepTimer.Start();
                 };
 
                 hud.Show();
@@ -400,6 +456,292 @@ namespace AIQuotaHUD
                 exitCode = 1;
             }
             return exitCode;
+        }
+
+        private static void DisposeBitmaps(params Drawing.Bitmap[] bitmaps)
+        {
+            if (bitmaps == null) return;
+            for (int i = 0; i < bitmaps.Length; i++)
+            {
+                if (bitmaps[i] != null)
+                {
+                    try { bitmaps[i].Dispose(); } catch { }
+                }
+            }
+        }
+
+        private static MultiQuotaSnapshot CreateLiveSampleSnapshot()
+        {
+            MultiQuotaSnapshot snap = MultiQuotaSnapshot.CreateDemo();
+            snap.IsDemo = false;
+            return snap;
+        }
+
+        private static MultiQuotaSnapshot CreateAlertSampleSnapshot()
+        {
+            DateTime now = DateTime.UtcNow;
+            MultiQuotaSnapshot snap = new MultiQuotaSnapshot();
+            snap.IsDemo = false;
+            snap.FetchedAtUtc = now;
+
+            ProviderSnapshot agy = ProviderSnapshot.CreateDefault(ProviderId.Antigravity);
+            agy.Plan = "AI Pro";
+            agy.Source = "agy";
+            agy.Status = ProviderStatus.Ok;
+            agy.Buckets.Add(new QuotaBucket { Id = "g5h", DisplayName = "Gemini 5h", Window = "5h", RemainingFraction = 0.14, ResetTimeUtc = now.AddMinutes(42) });
+            agy.Buckets.Add(new QuotaBucket { Id = "g7d", DisplayName = "Gemini Tuần", Window = "7d", RemainingFraction = 0.42, ResetTimeUtc = now.AddDays(1).AddHours(6) });
+            snap.Providers.Add(agy);
+
+            ProviderSnapshot cld = ProviderSnapshot.CreateDefault(ProviderId.Claude);
+            cld.Plan = "Claude Opus";
+            cld.Source = "statusline";
+            cld.Status = ProviderStatus.Ok;
+            cld.Buckets.Add(new QuotaBucket { Id = "c5h", DisplayName = "Claude 5h", Window = "5h", RemainingFraction = 0.28, ResetTimeUtc = now.AddHours(1).AddMinutes(15) });
+            cld.Buckets.Add(new QuotaBucket { Id = "c7d", DisplayName = "Claude Tuần", Window = "7d", RemainingFraction = 0.65, ResetTimeUtc = now.AddDays(3).AddHours(4) });
+            snap.Providers.Add(cld);
+
+            ProviderSnapshot cdx = ProviderSnapshot.CreateDefault(ProviderId.Codex);
+            cdx.Plan = "codex-plus";
+            cdx.Source = "session-log";
+            cdx.Status = ProviderStatus.Ok;
+            cdx.Buckets.Add(new QuotaBucket { Id = "x5h", DisplayName = "Codex 5h", Window = "5h", RemainingFraction = 0.86, ResetTimeUtc = now.AddHours(4).AddMinutes(20) });
+            snap.Providers.Add(cdx);
+
+            return snap;
+        }
+
+        private static MultiQuotaSnapshot CreateSetupSampleSnapshot()
+        {
+            MultiQuotaSnapshot snap = new MultiQuotaSnapshot();
+            snap.IsDemo = false;
+            snap.FetchedAtUtc = DateTime.UtcNow;
+
+            ProviderSnapshot agy = ProviderSnapshot.CreateDefault(ProviderId.Antigravity);
+            agy.Status = ProviderStatus.NotInstalled;
+            agy.Message = "Chưa cài Antigravity CLI (agy).";
+            snap.Providers.Add(agy);
+
+            ProviderSnapshot cld = ProviderSnapshot.CreateDefault(ProviderId.Claude);
+            cld.Status = ProviderStatus.NeedsSetup;
+            cld.Message = "Chưa nối statusLine của Claude Code.";
+            snap.Providers.Add(cld);
+
+            ProviderSnapshot cdx = ProviderSnapshot.CreateDefault(ProviderId.Codex);
+            cdx.Status = ProviderStatus.WaitingForData;
+            cdx.Message = "Chưa có phiên Codex nào. Mở Codex chat 1 lượt để hiện quota.";
+            snap.Providers.Add(cdx);
+
+            return snap;
+        }
+
+        private static void ComposeTabsBanner(Drawing.Bitmap agyBmp, Drawing.Bitmap claudeBmp, Drawing.Bitmap codexBmp, string outPath)
+        {
+            const int width = 1040;
+            const int height = 350;
+
+            using (Drawing.Bitmap canvas = new Drawing.Bitmap(width, height, Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (Drawing.Graphics g = Drawing.Graphics.FromImage(canvas))
+            {
+                g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.InterpolationMode = Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.TextRenderingHint = Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+                using (Drawing.Drawing2D.LinearGradientBrush bgBrush = new Drawing.Drawing2D.LinearGradientBrush(
+                    new Drawing.Rectangle(0, 0, width, height),
+                    Drawing.Color.FromArgb(11, 17, 32),
+                    Drawing.Color.FromArgb(21, 30, 50),
+                    45f))
+                {
+                    g.FillRectangle(bgBrush, 0, 0, width, height);
+                }
+
+                using (Drawing.Font headFont = new Drawing.Font("Segoe UI", 16f, Drawing.FontStyle.Bold))
+                using (Drawing.Font capFont = new Drawing.Font("Segoe UI", 10.5f, Drawing.FontStyle.Bold))
+                using (Drawing.SolidBrush whiteBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(248, 250, 252)))
+                using (Drawing.SolidBrush agyBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(56, 189, 248)))
+                using (Drawing.SolidBrush cldBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(245, 158, 11)))
+                using (Drawing.SolidBrush cdxBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(16, 185, 129)))
+                {
+                    g.DrawString("Per-Provider Filter Tabs", headFont, whiteBrush, 40f, 18f);
+                    g.DrawString("Antigravity Tab", capFont, agyBrush, 40f, 60f);
+                    g.DrawString("Claude Code Tab", capFont, cldBrush, 372f, 60f);
+                    g.DrawString("Codex CLI Tab", capFont, cdxBrush, 704f, 60f);
+                }
+
+                DrawScaledFit(g, agyBmp, 40, 86, 296, 240);
+                DrawScaledFit(g, claudeBmp, 372, 86, 296, 240);
+                DrawScaledFit(g, codexBmp, 704, 86, 296, 240);
+
+                canvas.Save(outPath, Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
+        private static void ComposeStatesBanner(Drawing.Bitmap alertsBmp, Drawing.Bitmap setupBmp, string outPath)
+        {
+            const int width = 1040;
+            const int height = 520;
+
+            using (Drawing.Bitmap canvas = new Drawing.Bitmap(width, height, Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (Drawing.Graphics g = Drawing.Graphics.FromImage(canvas))
+            {
+                g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.InterpolationMode = Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.TextRenderingHint = Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+                using (Drawing.Drawing2D.LinearGradientBrush bgBrush = new Drawing.Drawing2D.LinearGradientBrush(
+                    new Drawing.Rectangle(0, 0, width, height),
+                    Drawing.Color.FromArgb(11, 17, 32),
+                    Drawing.Color.FromArgb(21, 30, 50),
+                    45f))
+                {
+                    g.FillRectangle(bgBrush, 0, 0, width, height);
+                }
+
+                using (Drawing.Font headFont = new Drawing.Font("Segoe UI", 16f, Drawing.FontStyle.Bold))
+                using (Drawing.Font capFont = new Drawing.Font("Segoe UI", 10.5f, Drawing.FontStyle.Bold))
+                using (Drawing.Font noteFont = new Drawing.Font("Segoe UI", 9.5f, Drawing.FontStyle.Regular))
+                using (Drawing.SolidBrush whiteBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(248, 250, 252)))
+                using (Drawing.SolidBrush capBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(125, 211, 252)))
+                using (Drawing.SolidBrush mutedBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(148, 163, 184)))
+                {
+                    g.DrawString("Health Thresholds & 1-Click Onboarding", headFont, whiteBrush, 44f, 18f);
+                    g.DrawString("Color-Coded Health Alerts (Green / Amber / Red)", capFont, capBrush, 44f, 58f);
+                    g.DrawString("1-Click Provider Setup & Bridge", capFont, capBrush, 540f, 58f);
+                    g.DrawString("Green >= 50%  ·  Amber 20-49%  ·  Red < 20%", noteFont, mutedBrush, 44f, 488f);
+                    g.DrawString("Install agy / Connect Claude statusLine in 1 click", noteFont, mutedBrush, 540f, 488f);
+                }
+
+                DrawScaledFit(g, alertsBmp, 44, 84, 330, 392);
+                DrawScaledFit(g, setupBmp, 540, 84, 330, 392);
+
+                canvas.Save(outPath, Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
+        private static void ComposeDesktopMockup(Drawing.Bitmap compactLiveBmp, string outPath)
+        {
+            const int width = 1040;
+            const int height = 560;
+
+            using (Drawing.Bitmap canvas = new Drawing.Bitmap(width, height, Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (Drawing.Graphics g = Drawing.Graphics.FromImage(canvas))
+            {
+                g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.InterpolationMode = Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.TextRenderingHint = Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+                // Desktop wallpaper dark gradient
+                using (Drawing.SolidBrush wallBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(10, 14, 24)))
+                {
+                    g.FillRectangle(wallBrush, 0, 0, width, height);
+                }
+
+                // Stylized IDE window frame
+                Drawing.Rectangle ideRect = new Drawing.Rectangle(24, 20, 992, 484);
+                using (Drawing.Drawing2D.GraphicsPath idePath = CreateRoundedRect(ideRect, 10))
+                using (Drawing.SolidBrush ideBg = new Drawing.SolidBrush(Drawing.Color.FromArgb(19, 25, 39)))
+                using (Drawing.Pen ideBorder = new Drawing.Pen(Drawing.Color.FromArgb(45, 255, 255, 255), 1f))
+                {
+                    g.FillPath(ideBg, idePath);
+                    g.DrawPath(ideBorder, idePath);
+                }
+
+                // IDE Top bar & Sidebar
+                using (Drawing.SolidBrush topBar = new Drawing.SolidBrush(Drawing.Color.FromArgb(26, 34, 52)))
+                using (Drawing.SolidBrush sideBar = new Drawing.SolidBrush(Drawing.Color.FromArgb(15, 20, 33)))
+                using (Drawing.SolidBrush termBg = new Drawing.SolidBrush(Drawing.Color.FromArgb(13, 18, 29)))
+                {
+                    g.FillRectangle(topBar, 25, 21, 990, 32);
+                    g.FillRectangle(sideBar, 25, 53, 190, 450);
+                    g.FillRectangle(termBg, 215, 368, 800, 135);
+                }
+
+                using (Drawing.Font uiFont = new Drawing.Font("Segoe UI", 9.5f, Drawing.FontStyle.Regular))
+                using (Drawing.Font monoFont = new Drawing.Font("Consolas", 10f, Drawing.FontStyle.Regular))
+                using (Drawing.SolidBrush muted = new Drawing.SolidBrush(Drawing.Color.FromArgb(148, 163, 184)))
+                using (Drawing.SolidBrush kw = new Drawing.SolidBrush(Drawing.Color.FromArgb(125, 211, 252)))
+                using (Drawing.SolidBrush fn = new Drawing.SolidBrush(Drawing.Color.FromArgb(251, 191, 36)))
+                using (Drawing.SolidBrush str = new Drawing.SolidBrush(Drawing.Color.FromArgb(52, 211, 153)))
+                using (Drawing.SolidBrush code = new Drawing.SolidBrush(Drawing.Color.FromArgb(203, 213, 225)))
+                {
+                    g.DrawString("ai-quota-hud  —  Visual Studio Code / Antigravity IDE", uiFont, muted, 44f, 29f);
+
+                    // Sidebar tree items
+                    string[] files = new string[] { "src/", "  Models.cs", "  Parsers.cs", "  Providers.cs", "  HudWindow.cs", "crossplatform/", "  hud_ui.py", "README.md" };
+                    float fy = 72f;
+                    for (int i = 0; i < files.Length; i++)
+                    {
+                        g.DrawString(files[i], uiFont, i == 3 ? kw : muted, 42f, fy);
+                        fy += 26f;
+                    }
+
+                    // Code lines
+                    g.DrawString("public class QuotaAggregator", monoFont, kw, 240f, 82f);
+                    g.DrawString("{", monoFont, code, 240f, 106f);
+                    g.DrawString("    public static MultiQuotaSnapshot FetchAll(AppSettings settings)", monoFont, fn, 240f, 130f);
+                    g.DrawString("    {", monoFont, code, 240f, 154f);
+                    g.DrawString("        // Poll Antigravity, Claude Code & Codex CLI in parallel", monoFont, muted, 240f, 178f);
+                    g.DrawString("        return ParallelFetch(\"AGY\", \"Claude\", \"Codex\");", monoFont, str, 240f, 202f);
+                    g.DrawString("    }", monoFont, code, 240f, 226f);
+                    g.DrawString("}", monoFont, code, 240f, 250f);
+
+                    // Terminal lines
+                    g.DrawString("PS> agy -p \"/usage\" --output-format json", monoFont, str, 236f, 384f);
+                    g.DrawString("{\"status\": \"ok\", \"providers\": [\"Antigravity\", \"Claude\", \"Codex\"]}", monoFont, code, 236f, 410f);
+                    g.DrawString("AI Quota HUD pinned in top-right corner — always visible while coding.", monoFont, muted, 236f, 436f);
+                }
+
+                // Overlay REAL Compact Pill pinned top-right inside IDE
+                int pillX = 720;
+                int pillY = 64;
+                if (compactLiveBmp != null)
+                {
+                    int pw = (int)Math.Round(compactLiveBmp.Width / 2.0);
+                    int ph = (int)Math.Round(compactLiveBmp.Height / 2.0);
+                    pillX = 1000 - pw;
+                    g.DrawImage(compactLiveBmp, new Drawing.Rectangle(pillX, pillY, pw, ph));
+
+                    using (Drawing.Font tagFont = new Drawing.Font("Segoe UI", 9.5f, Drawing.FontStyle.Bold))
+                    using (Drawing.SolidBrush tagBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(125, 211, 252)))
+                    using (Drawing.Pen arrowPen = new Drawing.Pen(Drawing.Color.FromArgb(180, 56, 189, 248), 1.5f))
+                    {
+                        g.DrawString("Pinned Top-Right (Compact Pill)", tagFont, tagBrush, pillX - 24f, pillY + ph + 12f);
+                        g.DrawLine(arrowPen, pillX + pw / 2f, pillY + ph + 10f, pillX + pw / 2f, pillY + ph + 2f);
+                    }
+                }
+
+                // Bottom taskbar with Tray ring badge
+                using (Drawing.SolidBrush taskBar = new Drawing.SolidBrush(Drawing.Color.FromArgb(16, 22, 34)))
+                {
+                    g.FillRectangle(taskBar, 0, 518, width, 42);
+                }
+                using (Drawing.SolidBrush trayBg = new Drawing.SolidBrush(Drawing.Color.FromArgb(17, 22, 34)))
+                using (Drawing.Pen trayRing = new Drawing.Pen(Drawing.Color.FromArgb(34, 197, 94), 2f))
+                using (Drawing.SolidBrush trayCenter = new Drawing.SolidBrush(Drawing.Color.FromArgb(34, 197, 94)))
+                using (Drawing.Font trayFont = new Drawing.Font("Segoe UI", 9f, Drawing.FontStyle.Bold))
+                using (Drawing.SolidBrush trayText = new Drawing.SolidBrush(Drawing.Color.FromArgb(52, 211, 153)))
+                {
+                    g.FillEllipse(trayBg, 946, 531, 16, 16);
+                    g.DrawEllipse(trayRing, 946, 531, 16, 16);
+                    g.FillEllipse(trayCenter, 951, 536, 6, 6);
+                    g.DrawString("System Tray Health Badge", trayFont, trayText, 766f, 531f);
+                }
+
+                canvas.Save(outPath, Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
+        private static void DrawScaledFit(Drawing.Graphics g, Drawing.Bitmap bmp, int x, int y, int maxW, int maxH)
+        {
+            if (bmp == null) return;
+            double logicalW = bmp.Width / 2.0;
+            double logicalH = bmp.Height / 2.0;
+            double scale = 1.0;
+            if (logicalW > maxW) scale = Math.Min(scale, maxW / logicalW);
+            if (logicalH > maxH) scale = Math.Min(scale, maxH / logicalH);
+            int w = (int)Math.Round(logicalW * scale);
+            int h = (int)Math.Round(logicalH * scale);
+            g.DrawImage(bmp, new Drawing.Rectangle(x, y, w, h));
         }
 
         private static Drawing.Bitmap CaptureElementToBitmap(UIElement element)

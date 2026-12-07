@@ -23,6 +23,17 @@ A lightweight corner overlay for **Windows, macOS, and Linux** that monitors you
   - **Windows:** Native C# WPF executable (~80 KB, zero extra runtime/SDK required).
   - **macOS & Linux:** PySide6 implementation (`crossplatform/`) with automated GitHub Actions builds.
 
+## Screenshots
+
+### Desktop Corner Placement & Tray Badge
+![Desktop Corner Overlay](assets/demo-desktop.png)
+
+### Per-Provider Filter Tabs
+![Per-Provider Tabs](assets/demo-tabs.png)
+
+### Color-Coded Health Alerts & 1-Click Setup
+![Alerts and 1-Click Setup](assets/demo-states.png)
+
 ## Quick Start
 
 ### Windows
