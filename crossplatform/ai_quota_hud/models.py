@@ -10,6 +10,8 @@ from enum import Enum
 from pathlib import Path
 from typing import List, Optional
 
+from . import i18n
+
 
 class ProviderId(str, Enum):
     ANTIGRAVITY = "antigravity"
@@ -68,25 +70,14 @@ class QuotaBucket:
             if diff.total_seconds() > 0:
                 remaining = diff
             else:
-                return "Đã đến hạn reset"
+                return i18n.t("reset_due")
         elif self.reset_in_seconds is not None and self.reset_in_seconds > 0:
             remaining = timedelta(seconds=int(self.reset_in_seconds))
 
         if remaining is None:
             return "—"
 
-        total_seconds = int(remaining.total_seconds())
-        days, rem = divmod(total_seconds, 86400)
-        hours, rem = divmod(rem, 3600)
-        minutes = rem // 60
-
-        if days > 0:
-            return f"{days}n {hours}g"
-        if hours > 0:
-            return f"{hours}g {minutes}p"
-        if minutes > 0:
-            return f"{minutes}p"
-        return "<1p"
+        return i18n.format_countdown(int(remaining.total_seconds()))
 
 
 @dataclass
@@ -102,7 +93,13 @@ class ProviderSnapshot:
     source: str = ""
     status: ProviderStatus = ProviderStatus.OK
     message: str = ""
+    message_key: str = ""
     raw_output: str = ""
+
+    def get_localized_message(self) -> str:
+        if self.message_key:
+            return i18n.t(self.message_key)
+        return self.message
 
     def get_primary_bucket(self) -> Optional[QuotaBucket]:
         if not self.buckets:
@@ -181,7 +178,7 @@ class MultiQuotaSnapshot:
             ),
             QuotaBucket(
                 id="gemini-weekly",
-                display_name="Gemini Tuần",
+                display_name="Gemini Weekly",
                 window="7d",
                 remaining_fraction=0.62,
                 reset_time_utc=now + timedelta(days=2, hours=5),
@@ -203,7 +200,7 @@ class MultiQuotaSnapshot:
             ),
             QuotaBucket(
                 id="seven_day",
-                display_name="Claude Tuần",
+                display_name="Claude Weekly",
                 window="7d",
                 remaining_fraction=0.71,
                 reset_time_utc=now + timedelta(days=4, hours=8),
@@ -225,7 +222,7 @@ class MultiQuotaSnapshot:
             ),
             QuotaBucket(
                 id="secondary",
-                display_name="Codex Tuần",
+                display_name="Codex Weekly",
                 window="7d",
                 remaining_fraction=0.88,
                 reset_time_utc=now + timedelta(days=5, hours=12),
@@ -276,12 +273,15 @@ class AppSettings:
     enable_codex: bool = True
     demo_mode: bool = False
     agy_path: str = ""
+    language: str = "en"
 
     def __post_init__(self) -> None:
         if not self.corner:
             self.corner = "TopRight"
         if not self.active_tab:
             self.active_tab = "All"
+        if not self.language:
+            self.language = "en"
         self.refresh_interval_seconds = max(15, min(3600, int(self.refresh_interval_seconds)))
         self.opacity = max(0.35, min(1.0, float(self.opacity)))
 

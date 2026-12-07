@@ -11,6 +11,7 @@ CROSSPLATFORM_ROOT = Path(__file__).resolve().parents[1]
 if str(CROSSPLATFORM_ROOT) not in sys.path:
     sys.path.insert(0, str(CROSSPLATFORM_ROOT))
 
+from ai_quota_hud import i18n  # noqa: E402
 from ai_quota_hud.models import AppSettings, MultiQuotaSnapshot, ProviderId, ProviderStatus  # noqa: E402
 from ai_quota_hud.parsers import (  # noqa: E402
     parse_antigravity,
@@ -132,7 +133,7 @@ class TestCore(unittest.TestCase):
         self.assertEqual(len(snap.buckets), 2)
         self.assertEqual(snap.buckets[0].display_name, "Codex 5h")
         self.assertEqual(snap.buckets[0].percent, 74)
-        self.assertEqual(snap.buckets[1].display_name, "Codex Tuần")
+        self.assertEqual(snap.buckets[1].display_name, "Codex Weekly")
         self.assertEqual(snap.buckets[1].percent, 88)
 
     def test_settings_round_trip(self) -> None:
@@ -146,6 +147,7 @@ class TestCore(unittest.TestCase):
                 refresh_interval_seconds=120,
                 opacity=0.80,
                 demo_mode=True,
+                language="vi",
             )
             s1.save(path)
 
@@ -157,6 +159,30 @@ class TestCore(unittest.TestCase):
             self.assertEqual(s2.refresh_interval_seconds, 120)
             self.assertAlmostEqual(s2.opacity, 0.80, places=2)
             self.assertTrue(s2.demo_mode)
+            self.assertEqual(s2.language, "vi")
+
+    def test_i18n_languages_and_fallback(self) -> None:
+        self.assertEqual(i18n.get_language(), "en")
+        expected = {
+            "en": "Exit Demo",
+            "vi": "Thoát Demo",
+            "zh": "退出演示",
+            "ja": "デモ終了",
+            "ko": "데모 종료",
+            "es": "Salir Demo",
+            "fr": "Quitter Démo",
+        }
+        try:
+            for code, text in expected.items():
+                i18n.set_language(code)
+                self.assertEqual(i18n.get_language(), code)
+                self.assertEqual(i18n.t("exit_demo"), text)
+
+            i18n.set_language("unknown-lang")
+            self.assertEqual(i18n.get_language(), "en")
+            self.assertEqual(i18n.t("exit_demo"), "Exit Demo")
+        finally:
+            i18n.set_language("en")
 
     def test_claude_configure_bridge_preserves_existing_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

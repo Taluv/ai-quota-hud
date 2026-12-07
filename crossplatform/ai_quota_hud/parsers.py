@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
+from . import i18n
 from .models import ProviderId, ProviderSnapshot, ProviderStatus, QuotaBucket
 
 TEXT_QUOTA_LINE_RE = re.compile(
@@ -135,7 +136,7 @@ def _prettify_agy_label(bucket_id: str) -> str:
     if low in ("gemini-5h", "gemini-5-hour"):
         return "Gemini 5h"
     if low in ("gemini-weekly", "gemini-7d"):
-        return "Gemini Tuần"
+        return "Gemini Weekly"
     if low in ("claude-weekly", "claude-gpt-weekly", "claude-gpt"):
         return "Claude / GPT"
     if low == "claude-5h":
@@ -144,7 +145,7 @@ def _prettify_agy_label(bucket_id: str) -> str:
     if not cleaned:
         return "Quota"
     titled = cleaned.title()
-    return titled.replace("Gpt", "GPT").replace("5H", "5h").replace("Weekly", "Tuần")
+    return titled.replace("Gpt", "GPT").replace("5H", "5h")
 
 
 def _build_agy_bucket(bucket_id: str, d: Dict[str, Any]) -> Optional[QuotaBucket]:
@@ -260,7 +261,8 @@ def parse_antigravity(raw_output: str, source: str = "agy") -> ProviderSnapshot:
 
     if not raw_output or not raw_output.strip():
         snap.status = ProviderStatus.ERROR
-        snap.message = "Không nhận được dữ liệu từ agy."
+        snap.message_key = "msg_agy_no_data"
+        snap.message = i18n.t("msg_agy_no_data")
         return snap
 
     root = _try_deserialize_dict(raw_output)
@@ -274,7 +276,8 @@ def parse_antigravity(raw_output: str, source: str = "agy") -> ProviderSnapshot:
         snap.status = ProviderStatus.OK
     else:
         snap.status = ProviderStatus.ERROR
-        snap.message = "Không tìm thấy dữ liệu quota trong phản hồi agy."
+        snap.message_key = "msg_agy_parse_fail"
+        snap.message = i18n.t("msg_agy_parse_fail")
     return snap
 
 
@@ -287,7 +290,8 @@ def parse_claude_statusline(raw_json: str, fetched_at_utc: Optional[datetime] = 
     root = _try_deserialize_dict(raw_json)
     if root is None:
         snap.status = ProviderStatus.ERROR
-        snap.message = "Dữ liệu Claude statusLine không hợp lệ."
+        snap.message_key = "msg_claude_invalid"
+        snap.message = i18n.t("msg_claude_invalid")
         return snap
 
     model = _get_ci(root, "model")
@@ -297,13 +301,14 @@ def parse_claude_statusline(raw_json: str, fetched_at_utc: Optional[datetime] = 
     rate_limits = _get_ci(root, "rate_limits")
     if not isinstance(rate_limits, dict):
         snap.status = ProviderStatus.WAITING_FOR_DATA
-        snap.message = "Đã kết nối Claude — sẽ hiện quota sau lượt chat đầu tiên."
+        snap.message_key = "msg_claude_first_turn"
+        snap.message = i18n.t("msg_claude_first_turn")
         return snap
 
     known = [
         ("five_hour", "Claude 5h", "5h", False),
-        ("seven_day", "Claude Tuần", "7d", False),
-        ("spend_limit", "Hạn mức chi", "spend", True),
+        ("seven_day", "Claude Weekly", "7d", False),
+        ("spend_limit", "Spend Limit", "spend", True),
     ]
     seen_keys = set()
     for key, label, win, is_spend in known:
@@ -319,7 +324,8 @@ def parse_claude_statusline(raw_json: str, fetched_at_utc: Optional[datetime] = 
         snap.status = ProviderStatus.OK
     else:
         snap.status = ProviderStatus.WAITING_FOR_DATA
-        snap.message = "Đã kết nối Claude — đang chờ dữ liệu rate_limits."
+        snap.message_key = "msg_claude_wait_limits"
+        snap.message = i18n.t("msg_claude_wait_limits")
     return snap
 
 
@@ -399,7 +405,8 @@ def parse_codex_jsonl_lines(lines: Iterable[str], fetched_at_utc: Optional[datet
             return snap
 
     snap.status = ProviderStatus.WAITING_FOR_DATA
-    snap.message = "Đã thấy phiên Codex — chưa có dữ liệu rate_limits."
+    snap.message_key = "msg_codex_no_limits"
+    snap.message = i18n.t("msg_codex_no_limits")
     return snap
 
 
@@ -427,14 +434,14 @@ def _parse_codex_window(rate_limits: Dict[str, Any], key: str, snap: ProviderSna
         label = f"Codex {hrs}h" if hrs > 0 else f"Codex {mins}m"
         tag = f"{hrs}h" if hrs > 0 else f"{mins}m"
     elif mins >= 1440:
-        label = "Codex Tuần"
+        label = "Codex Weekly"
         tag = "7d"
     elif mins > 0:
         label = f"Codex {mins}m"
         tag = f"{mins}m"
     else:
         is_sec = key.lower() == "secondary"
-        label = "Codex Tuần" if is_sec else "Codex 5h"
+        label = "Codex Weekly" if is_sec else "Codex 5h"
         tag = "7d" if is_sec else "5h"
 
     _add_unique_bucket(

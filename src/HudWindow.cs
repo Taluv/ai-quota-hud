@@ -37,7 +37,11 @@ namespace AIQuotaHUD
         private Ellipse _statusDot;
         private TextBlock _titleText;
         private Button _exitDemoBtn;
+        private Button _lrBtn;
+        private Button _tbBtn;
+        private Button _refreshBtn;
         private Button _compactToggleBtn;
+        private Button _hideBtn;
 
         // Tabs
         private StackPanel _tabsPanel;
@@ -53,6 +57,8 @@ namespace AIQuotaHUD
         // Compact pill controls
         private StackPanel _pillSummaryPanel;
         private Button _pillExitDemoBtn;
+        private Button _pillLrBtn;
+        private Button _pillExpandBtn;
 
         private readonly List<BucketRowRef> _bucketRows;
 
@@ -207,9 +213,9 @@ namespace AIQuotaHUD
             _titleText.VerticalAlignment = VerticalAlignment.Center;
             leftGroup.Children.Add(_titleText);
 
-            _exitDemoBtn = CreatePillActionButton("Thoát Demo", "#2A38BDF8", "#7DD3FC");
+            _exitDemoBtn = CreatePillActionButton(I18n.T("exit_demo"), "#2A38BDF8", "#7DD3FC");
             _exitDemoBtn.Margin = new Thickness(6, 0, 0, 0);
-            _exitDemoBtn.ToolTip = "Tắt chế độ Demo và đọc dữ liệu thật";
+            _exitDemoBtn.ToolTip = I18n.T("tip_exit_demo");
             _exitDemoBtn.Visibility = Visibility.Collapsed;
             _exitDemoBtn.Click += delegate { ExitDemoMode(); };
             leftGroup.Children.Add(_exitDemoBtn);
@@ -221,25 +227,25 @@ namespace AIQuotaHUD
             btnGroup.HorizontalAlignment = HorizontalAlignment.Right;
             btnGroup.VerticalAlignment = VerticalAlignment.Center;
 
-            Button lrBtn = CreateIconButton("⇄", "Đổi góc Trái / Phải");
-            lrBtn.Click += delegate { ToggleLeftRight(); };
-            btnGroup.Children.Add(lrBtn);
+            _lrBtn = CreateIconButton("⇄", I18n.T("tip_lr"));
+            _lrBtn.Click += delegate { ToggleLeftRight(); };
+            btnGroup.Children.Add(_lrBtn);
 
-            Button tbBtn = CreateIconButton("⇕", "Đổi góc Trên / Dưới");
-            tbBtn.Click += delegate { ToggleTopBottom(); };
-            btnGroup.Children.Add(tbBtn);
+            _tbBtn = CreateIconButton("⇕", I18n.T("tip_tb"));
+            _tbBtn.Click += delegate { ToggleTopBottom(); };
+            btnGroup.Children.Add(_tbBtn);
 
-            Button refreshBtn = CreateIconButton("↻", "Làm mới ngay");
-            refreshBtn.Click += delegate { RaiseRefreshRequested(); };
-            btnGroup.Children.Add(refreshBtn);
+            _refreshBtn = CreateIconButton("↻", I18n.T("tip_refresh"));
+            _refreshBtn.Click += delegate { RaiseRefreshRequested(); };
+            btnGroup.Children.Add(_refreshBtn);
 
-            _compactToggleBtn = CreateIconButton("▸", "Thu gọn thành thanh nhỏ");
+            _compactToggleBtn = CreateIconButton("▸", I18n.T("tip_compact"));
             _compactToggleBtn.Click += delegate { ToggleCompactMode(); };
             btnGroup.Children.Add(_compactToggleBtn);
 
-            Button hideBtn = CreateIconButton("×", "Ẩn xuống khay hệ thống");
-            hideBtn.Click += delegate { Hide(); };
-            btnGroup.Children.Add(hideBtn);
+            _hideBtn = CreateIconButton("×", I18n.T("tip_hide"));
+            _hideBtn.Click += delegate { Hide(); };
+            btnGroup.Children.Add(_hideBtn);
 
             header.Children.Add(btnGroup);
             return header;
@@ -251,7 +257,7 @@ namespace AIQuotaHUD
             bar.Orientation = Orientation.Horizontal;
             bar.Margin = new Thickness(0, 6, 0, 0);
 
-            AddTabPill(bar, "All", "Tất cả", null);
+            AddTabPill(bar, "All", I18n.T("tab_all"), null);
             AddTabPill(bar, "Antigravity", "AGY", "#38BDF8");
             AddTabPill(bar, "Claude", "Claude", "#F59E0B");
             AddTabPill(bar, "Codex", "Codex", "#10B981");
@@ -342,11 +348,11 @@ namespace AIQuotaHUD
             _footerLeftText.FontFamily = new FontFamily("Segoe UI");
             _footerLeftText.FontSize = 10;
             _footerLeftText.Foreground = CreateBrush("#94A3B8");
-            _footerLeftText.Text = "Đang tải...";
+            _footerLeftText.Text = I18n.T("loading");
             _footerLeftText.VerticalAlignment = VerticalAlignment.Center;
             leftPanel.Children.Add(_footerLeftText);
 
-            _footerDemoBtn = CreatePillActionButton("Xem Demo", "#1EFFFFFF", "#CBD5E1");
+            _footerDemoBtn = CreatePillActionButton(I18n.T("try_demo"), "#1EFFFFFF", "#CBD5E1");
             _footerDemoBtn.Margin = new Thickness(6, 0, 0, 0);
             _footerDemoBtn.Visibility = Visibility.Collapsed;
             _footerDemoBtn.Click += delegate { EnableDemoMode(); };
@@ -390,20 +396,20 @@ namespace AIQuotaHUD
             placeholder.Margin = new Thickness(0, 0, 6, 0);
             _pillSummaryPanel.Children.Add(placeholder);
 
-            _pillExitDemoBtn = CreatePillActionButton("Demo ×", "#2A38BDF8", "#7DD3FC");
+            _pillExitDemoBtn = CreatePillActionButton(I18n.T("demo_chip"), "#2A38BDF8", "#7DD3FC");
             _pillExitDemoBtn.Margin = new Thickness(0, 0, 4, 0);
-            _pillExitDemoBtn.ToolTip = "Thoát chế độ Demo";
+            _pillExitDemoBtn.ToolTip = I18n.T("tip_exit_demo");
             _pillExitDemoBtn.Visibility = Visibility.Collapsed;
             _pillExitDemoBtn.Click += delegate { ExitDemoMode(); };
             pill.Children.Add(_pillExitDemoBtn);
 
-            Button lrBtn = CreateIconButton("⇄", "Đổi góc Trái / Phải");
-            lrBtn.Click += delegate { ToggleLeftRight(); };
-            pill.Children.Add(lrBtn);
+            _pillLrBtn = CreateIconButton("⇄", I18n.T("tip_lr"));
+            _pillLrBtn.Click += delegate { ToggleLeftRight(); };
+            pill.Children.Add(_pillLrBtn);
 
-            Button expandBtn = CreateIconButton("▾", "Mở rộng chi tiết");
-            expandBtn.Click += delegate { ToggleCompactMode(); };
-            pill.Children.Add(expandBtn);
+            _pillExpandBtn = CreateIconButton("▾", I18n.T("tip_expand"));
+            _pillExpandBtn.Click += delegate { ToggleCompactMode(); };
+            pill.Children.Add(_pillExpandBtn);
 
             return pill;
         }
@@ -441,7 +447,49 @@ namespace AIQuotaHUD
             if (loading)
             {
                 _statusDot.Fill = CreateBrush("#38BDF8");
-                _footerLeftText.Text = "Đang cập nhật...";
+                _footerLeftText.Text = I18n.T("updating");
+            }
+        }
+
+        public void SetLanguage(string code)
+        {
+            I18n.SetLanguage(code);
+            _settings.Language = I18n.CurrentLanguage;
+            _settings.Save();
+            ApplyLanguage();
+            RaiseSettingsChanged();
+        }
+
+        public void ApplyLanguage()
+        {
+            _exitDemoBtn.Content = I18n.T("exit_demo");
+            _exitDemoBtn.ToolTip = I18n.T("tip_exit_demo");
+            _pillExitDemoBtn.Content = I18n.T("demo_chip");
+            _pillExitDemoBtn.ToolTip = I18n.T("tip_exit_demo");
+            _footerDemoBtn.Content = I18n.T("try_demo");
+
+            _lrBtn.ToolTip = I18n.T("tip_lr");
+            _tbBtn.ToolTip = I18n.T("tip_tb");
+            _refreshBtn.ToolTip = I18n.T("tip_refresh");
+            _compactToggleBtn.ToolTip = I18n.T("tip_compact");
+            _hideBtn.ToolTip = I18n.T("tip_hide");
+            _pillLrBtn.ToolTip = I18n.T("tip_lr");
+            _pillExpandBtn.ToolTip = I18n.T("tip_expand");
+
+            if (_tabLabels.ContainsKey("All"))
+            {
+                _tabLabels["All"].Text = I18n.T("tab_all");
+            }
+
+            if (_snapshot != null)
+            {
+                UpdateSnapshot(_snapshot);
+            }
+            else
+            {
+                _footerLeftText.Text = _isLoading ? I18n.T("updating") : I18n.T("loading");
+                RenderBody();
+                RenderCompactPill();
             }
         }
 
@@ -463,7 +511,7 @@ namespace AIQuotaHUD
             if (_snapshot == null)
             {
                 _statusDot.Fill = CreateBrush("#38BDF8");
-                _footerLeftText.Text = "Đang tải...";
+                _footerLeftText.Text = I18n.T("loading");
                 _footerRightText.Text = string.Empty;
                 _footerDemoBtn.Visibility = Visibility.Collapsed;
                 return;
@@ -473,8 +521,8 @@ namespace AIQuotaHUD
             {
                 _statusDot.Fill = CreateBrush("#38BDF8");
                 _titleText.Text = "AI Quota";
-                _footerLeftText.Text = "Chế độ Demo";
-                _footerRightText.Text = "3 nguồn mẫu";
+                _footerLeftText.Text = I18n.T("demo_mode_label");
+                _footerRightText.Text = I18n.T("demo_sources");
                 _footerDemoBtn.Visibility = Visibility.Collapsed;
                 return;
             }
@@ -492,9 +540,9 @@ namespace AIQuotaHUD
             }
 
             _titleText.Text = "AI Quota";
-            _footerLeftText.Text = string.Format("Cập nhật {0}", _snapshot.FetchedAtUtc.ToLocalTime().ToString("HH:mm"));
+            _footerLeftText.Text = I18n.Tf("updated_at", _snapshot.FetchedAtUtc.ToLocalTime().ToString("HH:mm"));
             int okCount = _snapshot.CountOkProviders();
-            _footerRightText.Text = okCount > 0 ? string.Format("{0} nguồn hoạt động", okCount) : "Chưa có dữ liệu";
+            _footerRightText.Text = okCount > 0 ? I18n.Tf("active_sources", okCount) : I18n.T("no_data");
         }
 
         private void RenderBody()
@@ -505,7 +553,7 @@ namespace AIQuotaHUD
             if (_snapshot == null || _snapshot.Providers.Count == 0)
             {
                 TextBlock empty = new TextBlock();
-                empty.Text = "Đang kiểm tra các nguồn quota...";
+                empty.Text = I18n.T("checking_sources");
                 empty.FontFamily = new FontFamily("Segoe UI");
                 empty.FontSize = 11;
                 empty.Foreground = CreateBrush("#94A3B8");
@@ -517,7 +565,7 @@ namespace AIQuotaHUD
             if (visibleProviders.Count == 0)
             {
                 TextBlock none = new TextBlock();
-                none.Text = "Nguồn này đang bị tắt trong menu.";
+                none.Text = I18n.T("provider_disabled");
                 none.FontFamily = new FontFamily("Segoe UI");
                 none.FontSize = 11;
                 none.Foreground = CreateBrush("#94A3B8");
@@ -617,7 +665,7 @@ namespace AIQuotaHUD
             else
             {
                 TextBlock msg = new TextBlock();
-                msg.Text = p.Message;
+                msg.Text = p.GetLocalizedMessage();
                 msg.FontFamily = new FontFamily("Segoe UI");
                 msg.FontSize = 10.5;
                 msg.Foreground = CreateBrush("#CBD5E1");
@@ -646,13 +694,13 @@ namespace AIQuotaHUD
             {
                 if (p.Status == ProviderStatus.NotInstalled)
                 {
-                    Button installBtn = CreatePillActionButton("Cài agy", "#38BDF8", "#0F172A");
+                    Button installBtn = CreatePillActionButton(I18n.T("btn_install_agy"), "#38BDF8", "#0F172A");
                     installBtn.Click += delegate { AntigravityProvider.LaunchInstallTerminal(); };
                     actions.Children.Add(installBtn);
                 }
                 else if (p.Status == ProviderStatus.NeedsSetup)
                 {
-                    Button loginBtn = CreatePillActionButton("Đăng nhập agy", "#38BDF8", "#0F172A");
+                    Button loginBtn = CreatePillActionButton(I18n.T("btn_login_agy"), "#38BDF8", "#0F172A");
                     loginBtn.Click += delegate
                     {
                         string exe = AntigravityProvider.FindExecutable(_settings);
@@ -665,7 +713,7 @@ namespace AIQuotaHUD
             {
                 if (p.Status == ProviderStatus.NeedsSetup)
                 {
-                    Button connectBtn = CreatePillActionButton("Kết nối Claude", "#F59E0B", "#0F172A");
+                    Button connectBtn = CreatePillActionButton(I18n.T("btn_connect_claude"), "#F59E0B", "#0F172A");
                     connectBtn.Click += delegate
                     {
                         string msg;
@@ -676,7 +724,7 @@ namespace AIQuotaHUD
                 }
             }
 
-            Button retryBtn = CreatePillActionButton("Thử lại", "#22FFFFFF", "#E2E8F0");
+            Button retryBtn = CreatePillActionButton(I18n.T("btn_retry"), "#22FFFFFF", "#E2E8F0");
             retryBtn.Margin = new Thickness(actions.Children.Count > 0 ? 5 : 0, 0, 0, 0);
             retryBtn.Click += delegate { RaiseRefreshRequested(); };
             actions.Children.Add(retryBtn);
@@ -693,7 +741,7 @@ namespace AIQuotaHUD
             top.LastChildFill = true;
 
             TextBlock nameText = new TextBlock();
-            nameText.Text = bucket.DisplayName;
+            nameText.Text = I18n.LocalizeBucketLabel(bucket);
             nameText.FontFamily = new FontFamily("Segoe UI");
             nameText.FontSize = 11;
             nameText.Foreground = CreateBrush("#CBD5E1");
@@ -824,7 +872,7 @@ namespace AIQuotaHUD
                 _pillSummaryPanel.Children.Add(dot);
 
                 TextBlock setup = new TextBlock();
-                setup.Text = "AI Quota · Setup";
+                setup.Text = I18n.T("setup_pill");
                 setup.FontFamily = new FontFamily("Segoe UI");
                 setup.FontSize = 11.5;
                 setup.FontWeight = FontWeights.SemiBold;
@@ -844,9 +892,10 @@ namespace AIQuotaHUD
         private static string FormatBucketSubtext(QuotaBucket bucket, DateTime utcNow)
         {
             string countdown = bucket.GetResetCountdownText(utcNow);
+            string resetDue = I18n.T("reset_due");
             string resetPart = countdown == "—"
-                ? "Chu kỳ: —"
-                : (countdown == "Đã đến hạn reset" ? countdown : string.Format("Reset sau {0}", countdown));
+                ? I18n.T("cycle_unknown")
+                : (countdown == resetDue ? countdown : I18n.Tf("reset_in", countdown));
 
             if (!string.IsNullOrEmpty(bucket.ExtraNote))
             {
@@ -857,10 +906,10 @@ namespace AIQuotaHUD
 
         private static string GetStatusBadgeText(ProviderStatus status)
         {
-            if (status == ProviderStatus.NotInstalled) return "Chưa cài";
-            if (status == ProviderStatus.NeedsSetup) return "Cần kết nối";
-            if (status == ProviderStatus.WaitingForData) return "Đang chờ";
-            if (status == ProviderStatus.Error) return "Lỗi";
+            if (status == ProviderStatus.NotInstalled) return I18n.T("status_not_installed");
+            if (status == ProviderStatus.NeedsSetup) return I18n.T("status_needs_setup");
+            if (status == ProviderStatus.WaitingForData) return I18n.T("status_waiting");
+            if (status == ProviderStatus.Error) return I18n.T("status_error");
             return string.Empty;
         }
 
@@ -1027,47 +1076,63 @@ namespace AIQuotaHUD
         {
             ContextMenu menu = new ContextMenu();
 
-            MenuItem refreshItem = new MenuItem { Header = "Làm mới ngay" };
+            MenuItem refreshItem = new MenuItem { Header = I18n.T("menu_refresh") };
             refreshItem.Click += delegate { RaiseRefreshRequested(); };
             menu.Items.Add(refreshItem);
 
             MenuItem compactItem = new MenuItem
             {
-                Header = "Chế độ thu gọn (Pill)",
+                Header = I18n.T("menu_compact"),
                 IsCheckable = true,
                 IsChecked = _settings.CompactMode
             };
             compactItem.Click += delegate { ToggleCompactMode(); };
             menu.Items.Add(compactItem);
 
-            MenuItem tabMenu = new MenuItem { Header = "Tab hiển thị" };
-            AddTabMenuItem(tabMenu, "Tất cả", "All");
+            MenuItem tabMenu = new MenuItem { Header = I18n.T("menu_tabs") };
+            AddTabMenuItem(tabMenu, I18n.T("tab_all"), "All");
             AddTabMenuItem(tabMenu, "Antigravity", "Antigravity");
             AddTabMenuItem(tabMenu, "Claude", "Claude");
             AddTabMenuItem(tabMenu, "Codex", "Codex");
             menu.Items.Add(tabMenu);
 
-            MenuItem providersMenu = new MenuItem { Header = "Nguồn dữ liệu" };
+            MenuItem providersMenu = new MenuItem { Header = I18n.T("menu_providers") };
             AddProviderToggleItem(providersMenu, "Antigravity (agy)", _settings.EnableAntigravity, delegate(bool val) { _settings.EnableAntigravity = val; });
             AddProviderToggleItem(providersMenu, "Claude Code", _settings.EnableClaude, delegate(bool val) { _settings.EnableClaude = val; });
             AddProviderToggleItem(providersMenu, "Codex CLI", _settings.EnableCodex, delegate(bool val) { _settings.EnableCodex = val; });
             menu.Items.Add(providersMenu);
 
-            MenuItem cornerMenu = new MenuItem { Header = "Vị trí góc màn hình" };
-            AddCornerMenuItem(cornerMenu, "Trên - Phải", "TopRight");
-            AddCornerMenuItem(cornerMenu, "Trên - Trái", "TopLeft");
-            AddCornerMenuItem(cornerMenu, "Dưới - Phải", "BottomRight");
-            AddCornerMenuItem(cornerMenu, "Dưới - Trái", "BottomLeft");
+            MenuItem cornerMenu = new MenuItem { Header = I18n.T("menu_corner") };
+            AddCornerMenuItem(cornerMenu, I18n.T("corner_tr"), "TopRight");
+            AddCornerMenuItem(cornerMenu, I18n.T("corner_tl"), "TopLeft");
+            AddCornerMenuItem(cornerMenu, I18n.T("corner_br"), "BottomRight");
+            AddCornerMenuItem(cornerMenu, I18n.T("corner_bl"), "BottomLeft");
             menu.Items.Add(cornerMenu);
 
-            MenuItem intervalMenu = new MenuItem { Header = "Chu kỳ cập nhật" };
-            AddIntervalMenuItem(intervalMenu, "30 giây", 30);
-            AddIntervalMenuItem(intervalMenu, "1 phút", 60);
-            AddIntervalMenuItem(intervalMenu, "2 phút", 120);
-            AddIntervalMenuItem(intervalMenu, "5 phút", 300);
+            MenuItem langMenu = new MenuItem { Header = I18n.T("menu_language") };
+            LanguageInfo[] langs = I18n.GetSupportedLanguages();
+            for (int i = 0; i < langs.Length; i++)
+            {
+                string langCode = langs[i].Code;
+                MenuItem langItem = new MenuItem
+                {
+                    Header = langs[i].NativeName,
+                    IsCheckable = true,
+                    IsChecked = string.Equals(_settings.Language, langCode, StringComparison.OrdinalIgnoreCase)
+                };
+                langItem.Click += delegate { SetLanguage(langCode); };
+                langMenu.Items.Add(langItem);
+            }
+            menu.Items.Add(langMenu);
+
+            MenuItem intervalMenu = new MenuItem { Header = I18n.T("menu_interval") };
+            AddIntervalMenuItem(intervalMenu, I18n.T("int_30s"), 30);
+            AddIntervalMenuItem(intervalMenu, I18n.T("int_1m"), 60);
+            AddIntervalMenuItem(intervalMenu, I18n.T("int_2m"), 120);
+            AddIntervalMenuItem(intervalMenu, I18n.T("int_5m"), 300);
             menu.Items.Add(intervalMenu);
 
-            MenuItem opacityMenu = new MenuItem { Header = "Độ trong suốt" };
+            MenuItem opacityMenu = new MenuItem { Header = I18n.T("menu_opacity") };
             AddOpacityMenuItem(opacityMenu, "100%", 1.0);
             AddOpacityMenuItem(opacityMenu, "92%", 0.92);
             AddOpacityMenuItem(opacityMenu, "80%", 0.80);
@@ -1076,7 +1141,7 @@ namespace AIQuotaHUD
 
             MenuItem onlyAiItem = new MenuItem
             {
-                Header = "Chỉ hiện khi mở AI app",
+                Header = I18n.T("menu_only_ai"),
                 IsCheckable = true,
                 IsChecked = _settings.OnlyShowWhenAiAppRunning
             };
@@ -1090,7 +1155,7 @@ namespace AIQuotaHUD
 
             MenuItem demoItem = new MenuItem
             {
-                Header = "Chế độ Demo (dữ liệu mẫu)",
+                Header = I18n.T("menu_demo"),
                 IsCheckable = true,
                 IsChecked = _settings.DemoMode
             };
@@ -1103,7 +1168,7 @@ namespace AIQuotaHUD
 
             MenuItem startupItem = new MenuItem
             {
-                Header = "Khởi động cùng Windows",
+                Header = I18n.T("menu_startup"),
                 IsCheckable = true,
                 IsChecked = AppSettings.IsStartupEnabled()
             };
@@ -1118,11 +1183,11 @@ namespace AIQuotaHUD
 
             menu.Items.Add(new Separator());
 
-            MenuItem hideItem = new MenuItem { Header = "Ẩn xuống khay hệ thống" };
+            MenuItem hideItem = new MenuItem { Header = I18n.T("menu_hide") };
             hideItem.Click += delegate { Hide(); };
             menu.Items.Add(hideItem);
 
-            MenuItem exitItem = new MenuItem { Header = "Thoát" };
+            MenuItem exitItem = new MenuItem { Header = I18n.T("menu_exit") };
             exitItem.Click += delegate { RaiseExitRequested(); };
             menu.Items.Add(exitItem);
 

@@ -166,7 +166,7 @@ namespace AIQuotaHUD
                           cdx.Buckets.Count == 2 &&
                           cdx.Buckets[0].DisplayName == "Codex 5h" &&
                           cdx.Buckets[0].Percent == 74 &&
-                          cdx.Buckets[1].DisplayName == "Codex Tuần" &&
+                          cdx.Buckets[1].DisplayName == "Codex Weekly" &&
                           cdx.Buckets[1].Percent == 88;
                 if (ok) { passed++; lines.Add("PASS: Codex reverse JSONL scan"); }
                 else { failed++; lines.Add("FAIL: Codex reverse JSONL scan"); }
@@ -185,6 +185,7 @@ namespace AIQuotaHUD
                 s1.RefreshIntervalSeconds = 120;
                 s1.Opacity = 0.80;
                 s1.DemoMode = true;
+                s1.Language = "vi";
                 s1.SaveTo(tempFile);
 
                 AppSettings s2 = AppSettings.LoadFrom(tempFile);
@@ -196,11 +197,30 @@ namespace AIQuotaHUD
                           !s2.EnableCodex &&
                           s2.RefreshIntervalSeconds == 120 &&
                           Math.Abs(s2.Opacity - 0.80) < 0.01 &&
-                          s2.DemoMode;
+                          s2.DemoMode &&
+                          s2.Language == "vi";
                 if (ok) { passed++; lines.Add("PASS: AppSettings round-trip"); }
                 else { failed++; lines.Add("FAIL: AppSettings round-trip"); }
             }
             catch (Exception ex) { failed++; lines.Add("FAIL: AppSettings round-trip: " + ex.Message); }
+
+            // 8. I18n localization & fallback
+            try
+            {
+                I18n.SetLanguage("en");
+                bool okEn = I18n.CurrentLanguage == "en" && I18n.T("exit_demo") == "Exit Demo";
+                I18n.SetLanguage("vi");
+                bool okVi = I18n.CurrentLanguage == "vi" && I18n.T("exit_demo") == "Thoát Demo";
+                I18n.SetLanguage("ja");
+                bool okJa = I18n.CurrentLanguage == "ja" && I18n.T("exit_demo") == "デモ終了";
+                I18n.SetLanguage("xx");
+                bool okFallback = I18n.CurrentLanguage == "en" && I18n.T("exit_demo") == "Exit Demo";
+                I18n.SetLanguage("en");
+
+                if (okEn && okVi && okJa && okFallback) { passed++; lines.Add("PASS: I18n localization & fallback"); }
+                else { failed++; lines.Add("FAIL: I18n localization & fallback"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: I18n localization: " + ex.Message); }
 
             lines.Add(string.Format("SUMMARY: passed={0}, failed={1}", passed, failed));
             WriteReportSafe(reportPath, lines);
@@ -310,6 +330,7 @@ namespace AIQuotaHUD
             int exitCode = 1;
             try
             {
+                I18n.SetLanguage("en");
                 if (!Directory.Exists(outputDir))
                 {
                     Directory.CreateDirectory(outputDir);
@@ -488,23 +509,23 @@ namespace AIQuotaHUD
             agy.Plan = "AI Pro";
             agy.Source = "agy";
             agy.Status = ProviderStatus.Ok;
-            agy.Buckets.Add(new QuotaBucket { Id = "g5h", DisplayName = "Gemini 5h", Window = "5h", RemainingFraction = 0.14, ResetTimeUtc = now.AddMinutes(42) });
-            agy.Buckets.Add(new QuotaBucket { Id = "g7d", DisplayName = "Gemini Tuần", Window = "7d", RemainingFraction = 0.42, ResetTimeUtc = now.AddDays(1).AddHours(6) });
+            agy.Buckets.Add(new QuotaBucket { Id = "gemini-5h", DisplayName = "Gemini 5h", Window = "5h", RemainingFraction = 0.14, ResetTimeUtc = now.AddMinutes(42) });
+            agy.Buckets.Add(new QuotaBucket { Id = "gemini-weekly", DisplayName = "Gemini Weekly", Window = "7d", RemainingFraction = 0.42, ResetTimeUtc = now.AddDays(1).AddHours(6) });
             snap.Providers.Add(agy);
 
             ProviderSnapshot cld = ProviderSnapshot.CreateDefault(ProviderId.Claude);
             cld.Plan = "Claude Opus";
             cld.Source = "statusline";
             cld.Status = ProviderStatus.Ok;
-            cld.Buckets.Add(new QuotaBucket { Id = "c5h", DisplayName = "Claude 5h", Window = "5h", RemainingFraction = 0.28, ResetTimeUtc = now.AddHours(1).AddMinutes(15) });
-            cld.Buckets.Add(new QuotaBucket { Id = "c7d", DisplayName = "Claude Tuần", Window = "7d", RemainingFraction = 0.65, ResetTimeUtc = now.AddDays(3).AddHours(4) });
+            cld.Buckets.Add(new QuotaBucket { Id = "five_hour", DisplayName = "Claude 5h", Window = "5h", RemainingFraction = 0.28, ResetTimeUtc = now.AddHours(1).AddMinutes(15) });
+            cld.Buckets.Add(new QuotaBucket { Id = "seven_day", DisplayName = "Claude Weekly", Window = "7d", RemainingFraction = 0.65, ResetTimeUtc = now.AddDays(3).AddHours(4) });
             snap.Providers.Add(cld);
 
             ProviderSnapshot cdx = ProviderSnapshot.CreateDefault(ProviderId.Codex);
             cdx.Plan = "codex-plus";
             cdx.Source = "session-log";
             cdx.Status = ProviderStatus.Ok;
-            cdx.Buckets.Add(new QuotaBucket { Id = "x5h", DisplayName = "Codex 5h", Window = "5h", RemainingFraction = 0.86, ResetTimeUtc = now.AddHours(4).AddMinutes(20) });
+            cdx.Buckets.Add(new QuotaBucket { Id = "primary", DisplayName = "Codex 5h", Window = "5h", RemainingFraction = 0.86, ResetTimeUtc = now.AddHours(4).AddMinutes(20) });
             snap.Providers.Add(cdx);
 
             return snap;
@@ -518,17 +539,20 @@ namespace AIQuotaHUD
 
             ProviderSnapshot agy = ProviderSnapshot.CreateDefault(ProviderId.Antigravity);
             agy.Status = ProviderStatus.NotInstalled;
-            agy.Message = "Chưa cài Antigravity CLI (agy).";
+            agy.MessageKey = "msg_agy_not_installed";
+            agy.Message = I18n.T("msg_agy_not_installed");
             snap.Providers.Add(agy);
 
             ProviderSnapshot cld = ProviderSnapshot.CreateDefault(ProviderId.Claude);
             cld.Status = ProviderStatus.NeedsSetup;
-            cld.Message = "Chưa nối statusLine của Claude Code.";
+            cld.MessageKey = "msg_claude_needs_setup";
+            cld.Message = I18n.T("msg_claude_needs_setup");
             snap.Providers.Add(cld);
 
             ProviderSnapshot cdx = ProviderSnapshot.CreateDefault(ProviderId.Codex);
             cdx.Status = ProviderStatus.WaitingForData;
-            cdx.Message = "Chưa có phiên Codex nào. Mở Codex chat 1 lượt để hiện quota.";
+            cdx.MessageKey = "msg_codex_waiting";
+            cdx.Message = I18n.T("msg_codex_waiting");
             snap.Providers.Add(cdx);
 
             return snap;
@@ -943,10 +967,14 @@ namespace AIQuotaHUD
         private Forms.ToolStripMenuItem _trayOnlyAiItem;
         private Forms.ToolStripMenuItem _trayDemoItem;
         private Forms.ToolStripMenuItem _trayStartupItem;
+        private string _lastMenuLanguage;
 
         public void RunApp()
         {
             _settings = AppSettings.Load();
+            I18n.SetLanguage(_settings.Language);
+            _lastMenuLanguage = I18n.CurrentLanguage;
+
             _wpfApp = new Application();
             _wpfApp.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
@@ -993,30 +1021,50 @@ namespace AIQuotaHUD
                 }
             };
 
+            RebuildTrayMenu();
+        }
+
+        private void RebuildTrayMenu()
+        {
+            if (_trayIcon == null) return;
+            Forms.ContextMenuStrip oldMenu = _trayIcon.ContextMenuStrip;
+
             Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
 
-            Forms.ToolStripMenuItem showItem = new Forms.ToolStripMenuItem("Hiện / Ẩn HUD");
+            Forms.ToolStripMenuItem showItem = new Forms.ToolStripMenuItem(I18n.T("menu_show_hide"));
             showItem.Click += delegate { ToggleHudVisibility(); };
             menu.Items.Add(showItem);
 
-            Forms.ToolStripMenuItem refreshItem = new Forms.ToolStripMenuItem("Làm mới ngay");
+            Forms.ToolStripMenuItem refreshItem = new Forms.ToolStripMenuItem(I18n.T("menu_refresh"));
             refreshItem.Click += delegate { TriggerRefreshAsync(); };
             menu.Items.Add(refreshItem);
 
             menu.Items.Add(new Forms.ToolStripSeparator());
 
-            Forms.ToolStripMenuItem cornerMenu = new Forms.ToolStripMenuItem("Vị trí góc");
-            AddTrayCorner(cornerMenu, "Trên - Phải", "TopRight");
-            AddTrayCorner(cornerMenu, "Trên - Trái", "TopLeft");
-            AddTrayCorner(cornerMenu, "Dưới - Phải", "BottomRight");
-            AddTrayCorner(cornerMenu, "Dưới - Trái", "BottomLeft");
+            Forms.ToolStripMenuItem cornerMenu = new Forms.ToolStripMenuItem(I18n.T("menu_corner"));
+            AddTrayCorner(cornerMenu, I18n.T("corner_tr"), "TopRight");
+            AddTrayCorner(cornerMenu, I18n.T("corner_tl"), "TopLeft");
+            AddTrayCorner(cornerMenu, I18n.T("corner_br"), "BottomRight");
+            AddTrayCorner(cornerMenu, I18n.T("corner_bl"), "BottomLeft");
             menu.Items.Add(cornerMenu);
 
-            _trayCompactItem = new Forms.ToolStripMenuItem("Chế độ thu gọn (Pill)");
+            Forms.ToolStripMenuItem langMenu = new Forms.ToolStripMenuItem(I18n.T("menu_language"));
+            LanguageInfo[] langs = I18n.GetSupportedLanguages();
+            for (int i = 0; i < langs.Length; i++)
+            {
+                string code = langs[i].Code;
+                Forms.ToolStripMenuItem langItem = new Forms.ToolStripMenuItem(langs[i].NativeName);
+                langItem.Checked = string.Equals(_settings.Language, code, StringComparison.OrdinalIgnoreCase);
+                langItem.Click += delegate { _hud.SetLanguage(code); };
+                langMenu.DropDownItems.Add(langItem);
+            }
+            menu.Items.Add(langMenu);
+
+            _trayCompactItem = new Forms.ToolStripMenuItem(I18n.T("menu_compact"));
             _trayCompactItem.Click += delegate { _hud.ToggleCompactMode(); };
             menu.Items.Add(_trayCompactItem);
 
-            _trayOnlyAiItem = new Forms.ToolStripMenuItem("Chỉ hiện khi mở AI app");
+            _trayOnlyAiItem = new Forms.ToolStripMenuItem(I18n.T("menu_only_ai"));
             _trayOnlyAiItem.Click += delegate
             {
                 _settings.OnlyShowWhenAiAppRunning = !_settings.OnlyShowWhenAiAppRunning;
@@ -1025,7 +1073,7 @@ namespace AIQuotaHUD
             };
             menu.Items.Add(_trayOnlyAiItem);
 
-            _trayDemoItem = new Forms.ToolStripMenuItem("Chế độ Demo");
+            _trayDemoItem = new Forms.ToolStripMenuItem(I18n.T("menu_demo"));
             _trayDemoItem.Click += delegate
             {
                 if (_settings.DemoMode) _hud.ExitDemoMode();
@@ -1033,7 +1081,7 @@ namespace AIQuotaHUD
             };
             menu.Items.Add(_trayDemoItem);
 
-            _trayStartupItem = new Forms.ToolStripMenuItem("Khởi động cùng Windows");
+            _trayStartupItem = new Forms.ToolStripMenuItem(I18n.T("menu_startup"));
             _trayStartupItem.Click += delegate
             {
                 bool next = !AppSettings.IsStartupEnabled();
@@ -1045,12 +1093,18 @@ namespace AIQuotaHUD
 
             menu.Items.Add(new Forms.ToolStripSeparator());
 
-            Forms.ToolStripMenuItem exitItem = new Forms.ToolStripMenuItem("Thoát");
+            Forms.ToolStripMenuItem exitItem = new Forms.ToolStripMenuItem(I18n.T("menu_exit"));
             exitItem.Click += delegate { ShutdownAll(); };
             menu.Items.Add(exitItem);
 
             _trayIcon.ContextMenuStrip = menu;
+            _lastMenuLanguage = I18n.CurrentLanguage;
             SyncTrayMenuChecks();
+
+            if (oldMenu != null)
+            {
+                try { oldMenu.Dispose(); } catch { }
+            }
         }
 
         private void AddTrayCorner(Forms.ToolStripMenuItem parent, string text, string cornerKey)
@@ -1079,7 +1133,14 @@ namespace AIQuotaHUD
             {
                 _pollTimer.Interval = TimeSpan.FromSeconds(_settings.RefreshIntervalSeconds);
             }
-            SyncTrayMenuChecks();
+            if (!string.Equals(_lastMenuLanguage, I18n.CurrentLanguage, StringComparison.OrdinalIgnoreCase))
+            {
+                RebuildTrayMenu();
+            }
+            else
+            {
+                SyncTrayMenuChecks();
+            }
             UpdateVisibilityByProcess();
         }
 
@@ -1199,7 +1260,7 @@ namespace AIQuotaHUD
                 else
                 {
                     fillColor = Drawing.Color.FromArgb(245, 158, 11);
-                    tooltip = "AI Quota HUD (Chưa có nguồn dữ liệu)";
+                    tooltip = I18n.T("tray_no_data");
                 }
             }
 

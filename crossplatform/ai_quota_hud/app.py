@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import List, Optional
 
+from . import i18n
 from .models import AppSettings, MultiQuotaSnapshot, ProviderStatus
 from .parsers import parse_antigravity, parse_claude_statusline, parse_codex_jsonl_lines
 from .providers import QuotaAggregator
@@ -68,10 +69,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     app.setQuitOnLastWindowClosed(False)
 
     settings = AppSettings.load()
+    i18n.set_language(settings.language)
     hud = HudWindow(settings)
     bridge = _PollBridge()
     executor = ThreadPoolExecutor(max_workers=1)
     fetching = {"active": False}
+    last_lang = {"code": i18n.get_language()}
 
     def build_tray_icon(hex_color: str) -> QIcon:
         pm = QPixmap(32, 32)
@@ -90,16 +93,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     tray = QSystemTrayIcon(build_tray_icon("#38BDF8"), app)
     tray.setToolTip("AI Quota HUD")
 
-    tray_menu = QMenu()
-    act_toggle = QAction("Hiện / Ẩn HUD", tray_menu)
-    act_refresh = QAction("Làm mới ngay", tray_menu)
-    act_compact = QAction("Chế độ thu gọn (Pill)", tray_menu, checkable=True)
-    act_demo = QAction("Chế độ Demo", tray_menu, checkable=True)
-    act_quit = QAction("Thoát", tray_menu)
-
-    def sync_tray_checks() -> None:
-        act_compact.setChecked(settings.compact_mode)
-        act_demo.setChecked(settings.demo_mode)
+    tray_refs = {}
 
     def toggle_hud() -> None:
         if hud.isVisible():
@@ -108,25 +102,62 @@ def main(argv: Optional[List[str]] = None) -> int:
             hud.show()
             hud.ensure_on_screen()
 
-    act_toggle.triggered.connect(toggle_hud)
-    act_compact.triggered.connect(hud.toggle_compact_mode)
-    act_demo.triggered.connect(lambda: hud.exit_demo_mode() if settings.demo_mode else hud.enable_demo_mode())
+    def rebuild_tray_menu() -> None:
+        menu = QMenu()
+        act_toggle = QAction(i18n.t("menu_show_hide"), menu)
+        act_refresh = QAction(i18n.t("menu_refresh"), menu)
+        act_compact = QAction(i18n.t("menu_compact"), menu, checkable=True, checked=settings.compact_mode)
+        act_demo = QAction(i18n.t("menu_demo"), menu, checkable=True, checked=settings.demo_mode)
+        act_quit = QAction(i18n.t("menu_exit"), menu)
 
-    corner_menu = tray_menu.addMenu("Vị trí góc")
-    for key, title in [("TopRight", "Trên - Phải"), ("TopLeft", "Trên - Trái"), ("BottomRight", "Dưới - Phải"), ("BottomLeft", "Dưới - Trái")]:
-        a = QAction(title, corner_menu)
-        a.triggered.connect(lambda _c=False, k=key: (hud.show(), hud.snap_to_corner(k, persist=True)))
-        corner_menu.addAction(a)
+        act_toggle.triggered.connect(toggle_hud)
+        act_refresh.triggered.connect(trigger_refresh)
+        act_compact.triggered.connect(hud.toggle_compact_mode)
+        act_demo.triggered.connect(lambda: hud.exit_demo_mode() if settings.demo_mode else hud.enable_demo_mode())
+        act_quit.triggered.connect(shutdown_all)
 
-    tray_menu.addAction(act_toggle)
-    tray_menu.addAction(act_refresh)
-    tray_menu.addSeparator()
-    tray_menu.addMenu(corner_menu)
-    tray_menu.addAction(act_compact)
-    tray_menu.addAction(act_demo)
-    tray_menu.addSeparator()
-    tray_menu.addAction(act_quit)
-    tray.setContextMenu(tray_menu)
+        corner_menu = menu.addMenu(i18n.t("menu_corner"))
+        for key, title in [
+            ("TopRight", i18n.t("corner_tr")),
+            ("TopLeft", i18n.t("corner_tl")),
+            ("BottomRight", i18n.t("corner_br")),
+            ("BottomLeft", i18n.t("corner_bl")),
+        ]:
+            a = QAction(title, corner_menu)
+            a.triggered.connect(lambda _c=False, k=key: (hud.show(), hud.snap_to_corner(k, persist=True)))
+            corner_menu.addAction(a)
+
+        lang_menu = menu.addMenu(i18n.t("menu_language"))
+        for code, native in i18n.SUPPORTED_LANGUAGES:
+            a = QAction(native, lang_menu, checkable=True, checked=(settings.language.lower() == code))
+            a.triggered.connect(lambda _c=False, c=code: hud.set_language(c))
+            lang_menu.addAction(a)
+
+        menu.addAction(act_toggle)
+        menu.addAction(act_refresh)
+        menu.addSeparator()
+        menu.addMenu(corner_menu)
+        menu.addMenu(lang_menu)
+        menu.addAction(act_compact)
+        menu.addAction(act_demo)
+        menu.addSeparator()
+        menu.addAction(act_quit)
+
+        old_menu = tray.contextMenu()
+        tray.setContextMenu(menu)
+        if old_menu is not None:
+            old_menu.deleteLater()
+
+        tray_refs["compact"] = act_compact
+        tray_refs["demo"] = act_demo
+        last_lang["code"] = i18n.get_language()
+
+    def sync_tray_checks() -> None:
+        if "compact" in tray_refs:
+            tray_refs["compact"].setChecked(settings.compact_mode)
+        if "demo" in tray_refs:
+            tray_refs["demo"].setChecked(settings.demo_mode)
+
     tray.activated.connect(lambda reason: toggle_hud() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
     tray.show()
 
@@ -178,7 +209,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     def on_settings_changed() -> None:
         poll_timer.setInterval(settings.refresh_interval_seconds * 1000)
-        sync_tray_checks()
+        if last_lang["code"] != i18n.get_language():
+            rebuild_tray_menu()
+        else:
+            sync_tray_checks()
 
     def shutdown_all() -> None:
         poll_timer.stop()
@@ -192,10 +226,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     hud.refresh_requested.connect(trigger_refresh)
     hud.settings_changed.connect(on_settings_changed)
     hud.exit_requested.connect(shutdown_all)
-    act_refresh.triggered.connect(trigger_refresh)
-    act_quit.triggered.connect(shutdown_all)
 
-    sync_tray_checks()
+    rebuild_tray_menu()
     hud.show()
     hud.ensure_on_screen()
     trigger_refresh()

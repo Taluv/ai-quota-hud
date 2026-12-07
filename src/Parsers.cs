@@ -214,7 +214,8 @@ namespace AIQuotaHUD
             if (string.IsNullOrWhiteSpace(rawOutput))
             {
                 snapshot.Status = ProviderStatus.Error;
-                snapshot.Message = "Không nhận được dữ liệu từ agy.";
+                snapshot.MessageKey = "msg_agy_no_data";
+                snapshot.Message = I18n.T("msg_agy_no_data");
                 return snapshot;
             }
 
@@ -236,7 +237,8 @@ namespace AIQuotaHUD
             else
             {
                 snapshot.Status = ProviderStatus.Error;
-                snapshot.Message = "Không tìm thấy dữ liệu quota trong phản hồi agy.";
+                snapshot.MessageKey = "msg_agy_parse_fail";
+                snapshot.Message = I18n.T("msg_agy_parse_fail");
             }
 
             return snapshot;
@@ -466,7 +468,7 @@ namespace AIQuotaHUD
         {
             string lower = (id ?? string.Empty).ToLowerInvariant();
             if (lower == "gemini-5h" || lower == "gemini-5-hour") return "Gemini 5h";
-            if (lower == "gemini-weekly" || lower == "gemini-7d") return "Gemini Tuần";
+            if (lower == "gemini-weekly" || lower == "gemini-7d") return "Gemini Weekly";
             if (lower == "claude-weekly" || lower == "claude-gpt-weekly" || lower == "claude-gpt") return "Claude / GPT";
             if (lower == "claude-5h") return "Claude / GPT 5h";
 
@@ -474,7 +476,7 @@ namespace AIQuotaHUD
             if (string.IsNullOrEmpty(cleaned)) return "Quota";
             TextInfo ti = CultureInfo.InvariantCulture.TextInfo;
             string titled = ti.ToTitleCase(cleaned);
-            return titled.Replace("Gpt", "GPT").Replace("5h", "5h").Replace("Weekly", "Tuần");
+            return titled.Replace("Gpt", "GPT").Replace("5h", "5h");
         }
     }
 
@@ -491,7 +493,8 @@ namespace AIQuotaHUD
             if (root == null)
             {
                 snapshot.Status = ProviderStatus.Error;
-                snapshot.Message = "Dữ liệu Claude statusLine không hợp lệ.";
+                snapshot.MessageKey = "msg_claude_invalid";
+                snapshot.Message = I18n.T("msg_claude_invalid");
                 return snapshot;
             }
 
@@ -505,13 +508,14 @@ namespace AIQuotaHUD
             if (rateLimits == null)
             {
                 snapshot.Status = ProviderStatus.WaitingForData;
-                snapshot.Message = "Đã kết nối Claude — sẽ hiện quota sau lượt chat đầu tiên.";
+                snapshot.MessageKey = "msg_claude_first_turn";
+                snapshot.Message = I18n.T("msg_claude_first_turn");
                 return snapshot;
             }
 
             ParseClaudeBucket(rateLimits, "five_hour", "Claude 5h", "5h", snapshot, false);
-            ParseClaudeBucket(rateLimits, "seven_day", "Claude Tuần", "7d", snapshot, false);
-            ParseClaudeBucket(rateLimits, "spend_limit", "Hạn mức chi", "spend", snapshot, true);
+            ParseClaudeBucket(rateLimits, "seven_day", "Claude Weekly", "7d", snapshot, false);
+            ParseClaudeBucket(rateLimits, "spend_limit", "Spend Limit", "spend", snapshot, true);
 
             foreach (KeyValuePair<string, object> kv in rateLimits)
             {
@@ -531,7 +535,8 @@ namespace AIQuotaHUD
             else
             {
                 snapshot.Status = ProviderStatus.WaitingForData;
-                snapshot.Message = "Đã kết nối Claude — đang chờ dữ liệu rate_limits.";
+                snapshot.MessageKey = "msg_claude_wait_limits";
+                snapshot.Message = I18n.T("msg_claude_wait_limits");
             }
 
             return snapshot;
@@ -603,7 +608,8 @@ namespace AIQuotaHUD
             if (lines == null || lines.Length == 0)
             {
                 snapshot.Status = ProviderStatus.WaitingForData;
-                snapshot.Message = "Đã thấy phiên Codex — chưa có dữ liệu rate_limits.";
+                snapshot.MessageKey = "msg_codex_no_limits";
+                snapshot.Message = I18n.T("msg_codex_no_limits");
                 return snapshot;
             }
 
@@ -645,7 +651,8 @@ namespace AIQuotaHUD
             }
 
             snapshot.Status = ProviderStatus.WaitingForData;
-            snapshot.Message = "Đã thấy phiên Codex — chưa có dữ liệu rate_limits.";
+            snapshot.MessageKey = "msg_codex_no_limits";
+            snapshot.Message = I18n.T("msg_codex_no_limits");
             return snapshot;
         }
 
@@ -689,7 +696,7 @@ namespace AIQuotaHUD
             }
             else if (windowMinutes >= 1440)
             {
-                label = "Codex Tuần";
+                label = "Codex Weekly";
                 windowTag = "7d";
             }
             else if (windowMinutes > 0)
@@ -699,7 +706,7 @@ namespace AIQuotaHUD
             }
             else
             {
-                label = string.Equals(key, "secondary", StringComparison.OrdinalIgnoreCase) ? "Codex Tuần" : "Codex 5h";
+                label = string.Equals(key, "secondary", StringComparison.OrdinalIgnoreCase) ? "Codex Weekly" : "Codex 5h";
                 windowTag = string.Equals(key, "secondary", StringComparison.OrdinalIgnoreCase) ? "7d" : "5h";
             }
 

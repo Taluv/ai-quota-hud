@@ -28,6 +28,7 @@ $Refs = @(
 )
 
 $SrcFiles = @(
+    (Join-Path $SrcDir "Localization.cs"),
     (Join-Path $SrcDir "Models.cs"),
     (Join-Path $SrcDir "Parsers.cs"),
     (Join-Path $SrcDir "Providers.cs"),

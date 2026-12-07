@@ -116,7 +116,8 @@ namespace AIQuotaHUD
             {
                 ProviderSnapshot notInstalled = ProviderSnapshot.CreateDefault(ProviderId.Antigravity);
                 notInstalled.Status = ProviderStatus.NotInstalled;
-                notInstalled.Message = "Chưa cài Antigravity CLI (agy).";
+                notInstalled.MessageKey = "msg_agy_not_installed";
+                notInstalled.Message = I18n.T("msg_agy_not_installed");
                 return notInstalled;
             }
 
@@ -132,7 +133,8 @@ namespace AIQuotaHUD
             {
                 ProviderSnapshot authSnap = ProviderSnapshot.CreateDefault(ProviderId.Antigravity);
                 authSnap.Status = ProviderStatus.NeedsSetup;
-                authSnap.Message = "Cần đăng nhập agy CLI 1 lần.";
+                authSnap.MessageKey = "msg_agy_needs_login";
+                authSnap.Message = I18n.T("msg_agy_needs_login");
                 return authSnap;
             }
 
@@ -148,7 +150,8 @@ namespace AIQuotaHUD
             {
                 ProviderSnapshot authSnap2 = ProviderSnapshot.CreateDefault(ProviderId.Antigravity);
                 authSnap2.Status = ProviderStatus.NeedsSetup;
-                authSnap2.Message = "Cần đăng nhập agy CLI 1 lần.";
+                authSnap2.MessageKey = "msg_agy_needs_login";
+                authSnap2.Message = I18n.T("msg_agy_needs_login");
                 return authSnap2;
             }
 
@@ -159,7 +162,20 @@ namespace AIQuotaHUD
             {
                 snippet = !string.IsNullOrEmpty(fallback.Stderr) ? fallback.Stderr : fallback.Stdout;
             }
-            errSnap.Message = BuildShortError(snippet, primary.TimedOut || fallback.TimedOut);
+            if (primary.TimedOut || fallback.TimedOut)
+            {
+                errSnap.MessageKey = "msg_agy_timeout";
+                errSnap.Message = I18n.T("msg_agy_timeout");
+            }
+            else if (string.IsNullOrWhiteSpace(snippet))
+            {
+                errSnap.MessageKey = "msg_agy_read_fail";
+                errSnap.Message = I18n.T("msg_agy_read_fail");
+            }
+            else
+            {
+                errSnap.Message = BuildShortError(snippet, false);
+            }
             return errSnap;
         }
 
@@ -392,7 +408,8 @@ namespace AIQuotaHUD
             {
                 ProviderSnapshot notInstalled = ProviderSnapshot.CreateDefault(ProviderId.Claude);
                 notInstalled.Status = ProviderStatus.NotInstalled;
-                notInstalled.Message = "Chưa phát hiện Claude Code trên máy.";
+                notInstalled.MessageKey = "msg_claude_not_installed";
+                notInstalled.Message = I18n.T("msg_claude_not_installed");
                 return notInstalled;
             }
 
@@ -400,13 +417,15 @@ namespace AIQuotaHUD
             {
                 ProviderSnapshot waiting = ProviderSnapshot.CreateDefault(ProviderId.Claude);
                 waiting.Status = ProviderStatus.WaitingForData;
-                waiting.Message = "Đã nối bridge — chat 1 lượt trong Claude Code để hiện quota.";
+                waiting.MessageKey = "msg_claude_waiting";
+                waiting.Message = I18n.T("msg_claude_waiting");
                 return waiting;
             }
 
             ProviderSnapshot needsSetup = ProviderSnapshot.CreateDefault(ProviderId.Claude);
             needsSetup.Status = ProviderStatus.NeedsSetup;
-            needsSetup.Message = "Chưa nối statusLine của Claude Code.";
+            needsSetup.MessageKey = "msg_claude_needs_setup";
+            needsSetup.Message = I18n.T("msg_claude_needs_setup");
             return needsSetup;
         }
 
@@ -569,13 +588,15 @@ namespace AIQuotaHUD
             {
                 ProviderSnapshot waiting = ProviderSnapshot.CreateDefault(ProviderId.Codex);
                 waiting.Status = ProviderStatus.WaitingForData;
-                waiting.Message = "Chưa có phiên Codex nào. Mở Codex chat 1 lượt để hiện quota.";
+                waiting.MessageKey = "msg_codex_waiting";
+                waiting.Message = I18n.T("msg_codex_waiting");
                 return waiting;
             }
 
             ProviderSnapshot notInstalled = ProviderSnapshot.CreateDefault(ProviderId.Codex);
             notInstalled.Status = ProviderStatus.NotInstalled;
-            notInstalled.Message = "Chưa phát hiện Codex CLI trên máy.";
+            notInstalled.MessageKey = "msg_codex_not_installed";
+            notInstalled.Message = I18n.T("msg_codex_not_installed");
             return notInstalled;
         }
     }

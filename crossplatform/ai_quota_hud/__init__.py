@@ -1,3 +1,3 @@
 """Cross-platform AI Quota HUD core package (macOS, Linux, Windows)."""
 
-__all__ = ["models", "parsers", "providers"]
+__all__ = ["i18n", "models", "parsers", "providers"]

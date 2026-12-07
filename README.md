@@ -18,7 +18,9 @@ A lightweight corner overlay for **Windows, macOS, and Linux** that monitors you
 - **Instant Corner Controls:**
   - `⇄` Snap Left / Right & `⇕` Snap Top / Bottom
   - Free drag-and-drop anywhere on screen
-  - 1-click **Thoát Demo** button in the header whenever Demo Mode is active
+  - 1-click **Exit Demo** button in the header whenever Demo Mode is active
+- **Multi-Language UI (Live Switching):**
+  - Default **English**, with instant switching via right-click or System Tray to **Tiếng Việt**, **中文 (简体)**, **日本語**, **한국어**, **Español**, and **Français**.
 - **Cross-Platform Native Builds:**
   - **Windows:** Native C# WPF executable (~80 KB, zero extra runtime/SDK required).
   - **macOS & Linux:** PySide6 implementation (`crossplatform/`) with automated GitHub Actions builds.
@@ -80,10 +82,10 @@ Install the official Antigravity CLI and sign in once:
   agy
   ```
 
-*(You can also click **Cài agy** / **Đăng nhập agy** directly inside the HUD.)*
+*(You can also click **Install agy** / **Sign in agy** directly inside the HUD.)*
 
 ### 2. Claude Code (`claude`)
-Click **Kết nối Claude** directly on the HUD:
+Click **Connect Claude** directly on the HUD:
 - On **Windows**, it creates `%LOCALAPPDATA%\AIQuotaHUD\statusline-claude.ps1` and safely merges `statusLine` into `%USERPROFILE%\.claude\settings.json` (with a `.bak` backup).
 - On **macOS / Linux**, it creates `statusline-claude.sh` in the app config folder (`~/Library/Application Support/AIQuotaHUD/` on macOS, `~/.config/ai-quota-hud/` on Linux) and safely merges `statusLine` into `~/.claude/settings.json` (with a `.bak` backup).
 

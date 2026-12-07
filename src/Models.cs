@@ -131,7 +131,7 @@ namespace AIQuotaHUD
                 }
                 else
                 {
-                    return "Đã đến hạn reset";
+                    return I18n.T("reset_due");
                 }
             }
             else if (_resetInSeconds.HasValue && _resetInSeconds.Value > 0)
@@ -144,24 +144,7 @@ namespace AIQuotaHUD
                 return "—";
             }
 
-            TimeSpan span = remaining.Value;
-            int totalDays = (int)span.TotalDays;
-            int hours = span.Hours;
-            int minutes = span.Minutes;
-
-            if (totalDays > 0)
-            {
-                return string.Format("{0}n {1}g", totalDays, hours);
-            }
-            if (hours > 0)
-            {
-                return string.Format("{0}g {1}p", hours, minutes);
-            }
-            if (minutes > 0)
-            {
-                return string.Format("{0}p", minutes);
-            }
-            return "<1p";
+            return I18n.FormatCountdown(remaining.Value);
         }
     }
 
@@ -178,6 +161,7 @@ namespace AIQuotaHUD
         private string _source;
         private ProviderStatus _status;
         private string _message;
+        private string _messageKey;
         private string _rawOutput;
 
         public ProviderSnapshot()
@@ -192,6 +176,7 @@ namespace AIQuotaHUD
             _source = string.Empty;
             _status = ProviderStatus.Ok;
             _message = string.Empty;
+            _messageKey = string.Empty;
             _rawOutput = string.Empty;
         }
 
@@ -259,6 +244,21 @@ namespace AIQuotaHUD
         {
             get { return _message; }
             set { _message = value ?? string.Empty; }
+        }
+
+        public string MessageKey
+        {
+            get { return _messageKey; }
+            set { _messageKey = value ?? string.Empty; }
+        }
+
+        public string GetLocalizedMessage()
+        {
+            if (!string.IsNullOrEmpty(_messageKey))
+            {
+                return I18n.T(_messageKey);
+            }
+            return _message;
         }
 
         public string RawOutput
@@ -409,7 +409,7 @@ namespace AIQuotaHUD
 
             QuotaBucket a2 = new QuotaBucket();
             a2.Id = "gemini-weekly";
-            a2.DisplayName = "Gemini Tuần";
+            a2.DisplayName = "Gemini Weekly";
             a2.Window = "7d";
             a2.RemainingFraction = 0.62;
             a2.ResetTimeUtc = now.AddDays(2).AddHours(5);
@@ -433,7 +433,7 @@ namespace AIQuotaHUD
 
             QuotaBucket c2 = new QuotaBucket();
             c2.Id = "seven_day";
-            c2.DisplayName = "Claude Tuần";
+            c2.DisplayName = "Claude Weekly";
             c2.Window = "7d";
             c2.RemainingFraction = 0.71;
             c2.ResetTimeUtc = now.AddDays(4).AddHours(8);
@@ -457,7 +457,7 @@ namespace AIQuotaHUD
 
             QuotaBucket x2 = new QuotaBucket();
             x2.Id = "secondary";
-            x2.DisplayName = "Codex Tuần";
+            x2.DisplayName = "Codex Weekly";
             x2.Window = "7d";
             x2.RemainingFraction = 0.88;
             x2.ResetTimeUtc = now.AddDays(5).AddHours(12);
@@ -486,6 +486,7 @@ namespace AIQuotaHUD
         private bool _onlyShowWhenAiAppRunning;
         private bool _demoMode;
         private string _agyPath;
+        private string _language;
 
         public AppSettings()
         {
@@ -502,6 +503,7 @@ namespace AIQuotaHUD
             _onlyShowWhenAiAppRunning = false;
             _demoMode = false;
             _agyPath = string.Empty;
+            _language = "en";
         }
 
         public string Corner
@@ -590,6 +592,12 @@ namespace AIQuotaHUD
         {
             get { return _agyPath; }
             set { _agyPath = value ?? string.Empty; }
+        }
+
+        public string Language
+        {
+            get { return _language; }
+            set { _language = string.IsNullOrEmpty(value) ? "en" : value; }
         }
 
         public static string GetAppDataDirectory()

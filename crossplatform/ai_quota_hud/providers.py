@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from . import i18n
 from .models import (
     AppSettings,
     MultiQuotaSnapshot,
@@ -178,7 +179,8 @@ class AntigravityProvider:
         if not exe:
             snap = ProviderSnapshot.create_default(ProviderId.ANTIGRAVITY)
             snap.status = ProviderStatus.NOT_INSTALLED
-            snap.message = "Chưa cài Antigravity CLI (agy)."
+            snap.message_key = "msg_agy_not_installed"
+            snap.message = i18n.t("msg_agy_not_installed")
             return snap
 
         _rc1, out1, err1, to1 = self._run_cli(exe, ["-p", "/usage", "--output-format", "json"])
@@ -189,7 +191,8 @@ class AntigravityProvider:
         if _looks_like_auth_error(out1 + "\n" + err1):
             auth_snap = ProviderSnapshot.create_default(ProviderId.ANTIGRAVITY)
             auth_snap.status = ProviderStatus.NEEDS_SETUP
-            auth_snap.message = "Cần đăng nhập agy CLI 1 lần."
+            auth_snap.message_key = "msg_agy_needs_login"
+            auth_snap.message = i18n.t("msg_agy_needs_login")
             return auth_snap
 
         _rc2, out2, err2, to2 = self._run_cli(exe, ["usage", "--json"])
@@ -200,13 +203,21 @@ class AntigravityProvider:
         if _looks_like_auth_error(out2 + "\n" + err2):
             auth_snap2 = ProviderSnapshot.create_default(ProviderId.ANTIGRAVITY)
             auth_snap2.status = ProviderStatus.NEEDS_SETUP
-            auth_snap2.message = "Cần đăng nhập agy CLI 1 lần."
+            auth_snap2.message_key = "msg_agy_needs_login"
+            auth_snap2.message = i18n.t("msg_agy_needs_login")
             return auth_snap2
 
         err_snap = ProviderSnapshot.create_default(ProviderId.ANTIGRAVITY)
         err_snap.status = ProviderStatus.ERROR
         snippet = err1 or out1 or err2 or out2
-        err_snap.message = _short_error(snippet, to1 or to2)
+        if to1 or to2:
+            err_snap.message_key = "msg_agy_timeout"
+            err_snap.message = i18n.t("msg_agy_timeout")
+        elif not (snippet or "").strip():
+            err_snap.message_key = "msg_agy_read_fail"
+            err_snap.message = i18n.t("msg_agy_read_fail")
+        else:
+            err_snap.message = _short_error(snippet, False)
         return err_snap
 
 
@@ -254,18 +265,21 @@ class ClaudeProvider:
         if not self.is_installed():
             snap = ProviderSnapshot.create_default(ProviderId.CLAUDE)
             snap.status = ProviderStatus.NOT_INSTALLED
-            snap.message = "Chưa phát hiện Claude Code trên máy."
+            snap.message_key = "msg_claude_not_installed"
+            snap.message = i18n.t("msg_claude_not_installed")
             return snap
 
         if self.is_bridge_configured():
             snap = ProviderSnapshot.create_default(ProviderId.CLAUDE)
             snap.status = ProviderStatus.WAITING_FOR_DATA
-            snap.message = "Đã nối bridge — chat 1 lượt trong Claude Code để hiện quota."
+            snap.message_key = "msg_claude_waiting"
+            snap.message = i18n.t("msg_claude_waiting")
             return snap
 
         snap = ProviderSnapshot.create_default(ProviderId.CLAUDE)
         snap.status = ProviderStatus.NEEDS_SETUP
-        snap.message = "Chưa nối statusLine của Claude Code."
+        snap.message_key = "msg_claude_needs_setup"
+        snap.message = i18n.t("msg_claude_needs_setup")
         return snap
 
     @classmethod
@@ -350,12 +364,14 @@ class CodexProvider:
         if self.is_installed():
             snap = ProviderSnapshot.create_default(ProviderId.CODEX)
             snap.status = ProviderStatus.WAITING_FOR_DATA
-            snap.message = "Chưa có phiên Codex nào. Mở Codex chat 1 lượt để hiện quota."
+            snap.message_key = "msg_codex_waiting"
+            snap.message = i18n.t("msg_codex_waiting")
             return snap
 
         snap = ProviderSnapshot.create_default(ProviderId.CODEX)
         snap.status = ProviderStatus.NOT_INSTALLED
-        snap.message = "Chưa phát hiện Codex CLI trên máy."
+        snap.message_key = "msg_codex_not_installed"
+        snap.message = i18n.t("msg_codex_not_installed")
         return snap
 
 
