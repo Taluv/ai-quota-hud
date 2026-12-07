@@ -2,6 +2,8 @@
 
 A lightweight, native Windows WPF corner overlay that monitors your remaining AI coding quota across **Google Antigravity (`agy`)**, **Claude Code (`claude`)**, and **OpenAI Codex CLI (`codex`)** — always on top, zero-dependency `.exe`, with a System Tray icon.
 
+![AI Quota HUD Preview](assets/preview.png)
+
 > **Disclaimer:** This is an unofficial community utility. It reads quota solely through each tool's officially documented CLI output, `statusLine` hook, or local session logs — no credential scraping or undocumented internal API probing.
 
 ## Features
