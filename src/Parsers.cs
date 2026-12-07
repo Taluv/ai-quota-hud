@@ -1,0 +1,716 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+namespace AIQuotaHUD
+{
+    internal static class JsonHelpers
+    {
+        public static string StripBom(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            string clean = text.Trim();
+            if (clean.Length > 0 && clean[0] == '\uFEFF')
+            {
+                clean = clean.Substring(1).Trim();
+            }
+            return clean;
+        }
+
+        public static Dictionary<string, object> TryDeserializeObject(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            string clean = StripBom(text);
+            JavaScriptSerializer serializer = new JavaScriptSerializer();
+            serializer.MaxJsonLength = 8 * 1024 * 1024;
+
+            try
+            {
+                object obj = serializer.DeserializeObject(clean);
+                Dictionary<string, object> dict = obj as Dictionary<string, object>;
+                if (dict != null) return dict;
+            }
+            catch
+            {
+                // Fallback to brace slice
+            }
+
+            int firstBrace = clean.IndexOf('{');
+            int lastBrace = clean.LastIndexOf('}');
+            if (firstBrace >= 0 && lastBrace > firstBrace)
+            {
+                string slice = clean.Substring(firstBrace, lastBrace - firstBrace + 1);
+                try
+                {
+                    object obj2 = serializer.DeserializeObject(slice);
+                    return obj2 as Dictionary<string, object>;
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+            return null;
+        }
+
+        public static object GetObject(Dictionary<string, object> dict, params string[] keys)
+        {
+            if (dict == null || keys == null) return null;
+            for (int i = 0; i < keys.Length; i++)
+            {
+                string target = keys[i];
+                if (dict.ContainsKey(target))
+                {
+                    return dict[target];
+                }
+                foreach (KeyValuePair<string, object> kv in dict)
+                {
+                    if (string.Equals(kv.Key, target, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return kv.Value;
+                    }
+                }
+            }
+            return null;
+        }
+
+        public static string GetString(Dictionary<string, object> dict, params string[] keys)
+        {
+            object raw = GetObject(dict, keys);
+            return raw != null ? raw.ToString().Trim() : string.Empty;
+        }
+
+        public static bool GetBool(Dictionary<string, object> dict, params string[] keys)
+        {
+            object raw = GetObject(dict, keys);
+            if (raw == null) return false;
+            try
+            {
+                return Convert.ToBoolean(raw, CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool TryGetDouble(Dictionary<string, object> dict, out double value, params string[] keys)
+        {
+            value = 0.0;
+            object raw = GetObject(dict, keys);
+            if (raw == null) return false;
+            try
+            {
+                value = Convert.ToDouble(raw, CultureInfo.InvariantCulture);
+                return !double.IsNaN(value) && !double.IsInfinity(value);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool TryGetLong(Dictionary<string, object> dict, out long value, params string[] keys)
+        {
+            value = 0;
+            object raw = GetObject(dict, keys);
+            if (raw == null) return false;
+            try
+            {
+                value = Convert.ToInt64(raw, CultureInfo.InvariantCulture);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static DateTime? ParseTimestamp(object raw)
+        {
+            if (raw == null) return null;
+
+            double epochSeconds;
+            try
+            {
+                if (raw is int || raw is long || raw is double || raw is float || raw is decimal)
+                {
+                    epochSeconds = Convert.ToDouble(raw, CultureInfo.InvariantCulture);
+                    return FromUnixSeconds(epochSeconds);
+                }
+            }
+            catch
+            {
+                // Continue to string parse
+            }
+
+            string text = raw.ToString().Trim();
+            if (string.IsNullOrEmpty(text)) return null;
+
+            double numEpoch;
+            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out numEpoch))
+            {
+                return FromUnixSeconds(numEpoch);
+            }
+
+            DateTime parsedUtc;
+            if (DateTime.TryParse(
+                text,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal,
+                out parsedUtc))
+            {
+                if (parsedUtc.Year > 1971)
+                {
+                    return parsedUtc;
+                }
+            }
+            return null;
+        }
+
+        private static DateTime? FromUnixSeconds(double value)
+        {
+            if (value <= 0) return null;
+            if (value > 1000000000000.0)
+            {
+                value = value / 1000.0;
+            }
+            DateTime epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            DateTime result = epoch.AddSeconds(value);
+            if (result.Year <= 1971) return null;
+            return result;
+        }
+
+        public static void AddBucketIfUnique(ProviderSnapshot snapshot, QuotaBucket bucket)
+        {
+            if (snapshot == null || bucket == null) return;
+            for (int i = 0; i < snapshot.Buckets.Count; i++)
+            {
+                if (string.Equals(snapshot.Buckets[i].Id, bucket.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+            }
+            snapshot.Buckets.Add(bucket);
+        }
+    }
+
+    public static class AntigravityParser
+    {
+        private static readonly Regex TextQuotaLineRegex = new Regex(
+            @"(?<label>[A-Za-z0-9][A-Za-z0-9\s\-\/_().]{1,36}?)\s*[:\-|]\s*(?<pct>\d{1,3}(?:\.\d+)?)\s*%",
+            RegexOptions.Compiled | RegexOptions.Multiline);
+
+        public static ProviderSnapshot Parse(string rawOutput, string source)
+        {
+            ProviderSnapshot snapshot = ProviderSnapshot.CreateDefault(ProviderId.Antigravity);
+            snapshot.Source = source ?? "agy";
+            snapshot.FetchedAtUtc = DateTime.UtcNow;
+            snapshot.RawOutput = rawOutput ?? string.Empty;
+
+            if (string.IsNullOrWhiteSpace(rawOutput))
+            {
+                snapshot.Status = ProviderStatus.Error;
+                snapshot.Message = "Không nhận được dữ liệu từ agy.";
+                return snapshot;
+            }
+
+            Dictionary<string, object> root = JsonHelpers.TryDeserializeObject(rawOutput);
+            if (root != null)
+            {
+                ParseRootDictionary(root, snapshot);
+            }
+
+            if (snapshot.Buckets.Count == 0)
+            {
+                ParsePlainTextLines(rawOutput, snapshot);
+            }
+
+            if (snapshot.Buckets.Count > 0)
+            {
+                snapshot.Status = ProviderStatus.Ok;
+            }
+            else
+            {
+                snapshot.Status = ProviderStatus.Error;
+                snapshot.Message = "Không tìm thấy dữ liệu quota trong phản hồi agy.";
+            }
+
+            return snapshot;
+        }
+
+        private static void ParseRootDictionary(Dictionary<string, object> root, ProviderSnapshot snapshot)
+        {
+            if (string.IsNullOrEmpty(snapshot.Account))
+            {
+                snapshot.Account = JsonHelpers.GetString(root, "account", "email", "user_email");
+            }
+            if (string.IsNullOrEmpty(snapshot.Plan))
+            {
+                snapshot.Plan = JsonHelpers.GetString(root, "plan", "tier", "plan_name");
+            }
+
+            object groupsObj = FindGroupsArray(root);
+            if (groupsObj != null)
+            {
+                ParseGroupsArray(groupsObj, snapshot);
+            }
+
+            Dictionary<string, object> quotaDict = JsonHelpers.GetObject(root, "quota") as Dictionary<string, object>;
+            if (quotaDict != null)
+            {
+                ParseQuotaMap(quotaDict, snapshot);
+            }
+
+            Dictionary<string, object> structuredDict = JsonHelpers.GetObject(root, "structured_output", "structuredOutput") as Dictionary<string, object>;
+            if (structuredDict != null)
+            {
+                ParseRootDictionary(structuredDict, snapshot);
+            }
+
+            string responseText = JsonHelpers.GetString(root, "response", "text", "output");
+            if (!string.IsNullOrEmpty(responseText))
+            {
+                Dictionary<string, object> innerRoot = JsonHelpers.TryDeserializeObject(responseText);
+                if (innerRoot != null)
+                {
+                    ParseRootDictionary(innerRoot, snapshot);
+                }
+                else if (snapshot.Buckets.Count == 0)
+                {
+                    ParsePlainTextLines(responseText, snapshot);
+                }
+            }
+
+            if (snapshot.Buckets.Count == 0)
+            {
+                WalkAndExtractRemainingFraction(root, string.Empty, snapshot, 0);
+            }
+        }
+
+        private static object FindGroupsArray(Dictionary<string, object> root)
+        {
+            object directGroups = JsonHelpers.GetObject(root, "groups");
+            if (directGroups != null) return directGroups;
+
+            Dictionary<string, object> dataDict = JsonHelpers.GetObject(root, "data") as Dictionary<string, object>;
+            if (dataDict != null)
+            {
+                object dataGroups = JsonHelpers.GetObject(dataDict, "groups");
+                if (dataGroups != null) return dataGroups;
+            }
+
+            Dictionary<string, object> cmdDict = JsonHelpers.GetObject(root, "command") as Dictionary<string, object>;
+            if (cmdDict != null)
+            {
+                Dictionary<string, object> cmdData = JsonHelpers.GetObject(cmdDict, "data") as Dictionary<string, object>;
+                if (cmdData != null)
+                {
+                    object cmdGroups = JsonHelpers.GetObject(cmdData, "groups");
+                    if (cmdGroups != null) return cmdGroups;
+                }
+            }
+            return null;
+        }
+
+        private static void ParseGroupsArray(object groupsObj, ProviderSnapshot snapshot)
+        {
+            IEnumerable items = groupsObj as IEnumerable;
+            if (items == null) return;
+
+            foreach (object item in items)
+            {
+                Dictionary<string, object> groupDict = item as Dictionary<string, object>;
+                if (groupDict == null) continue;
+
+                IEnumerable buckets = JsonHelpers.GetObject(groupDict, "buckets") as IEnumerable;
+                if (buckets == null) continue;
+
+                foreach (object bucketObj in buckets)
+                {
+                    Dictionary<string, object> bDict = bucketObj as Dictionary<string, object>;
+                    if (bDict == null) continue;
+
+                    string id = JsonHelpers.GetString(bDict, "id", "name");
+                    QuotaBucket bucket = BuildBucketFromDict(id, bDict);
+                    JsonHelpers.AddBucketIfUnique(snapshot, bucket);
+                }
+            }
+        }
+
+        private static void ParseQuotaMap(Dictionary<string, object> quotaDict, ProviderSnapshot snapshot)
+        {
+            foreach (KeyValuePair<string, object> kv in quotaDict)
+            {
+                Dictionary<string, object> bDict = kv.Value as Dictionary<string, object>;
+                if (bDict == null) continue;
+
+                QuotaBucket bucket = BuildBucketFromDict(kv.Key, bDict);
+                JsonHelpers.AddBucketIfUnique(snapshot, bucket);
+            }
+        }
+
+        private static void WalkAndExtractRemainingFraction(object node, string keyHint, ProviderSnapshot snapshot, int depth)
+        {
+            if (node == null || depth > 8) return;
+
+            Dictionary<string, object> dict = node as Dictionary<string, object>;
+            if (dict != null)
+            {
+                double fraction;
+                if (JsonHelpers.TryGetDouble(dict, out fraction, "remaining_fraction", "remainingFraction"))
+                {
+                    string id = JsonHelpers.GetString(dict, "id", "name", "bucket");
+                    if (string.IsNullOrEmpty(id))
+                    {
+                        id = string.IsNullOrEmpty(keyHint) ? string.Format("quota-{0}", snapshot.Buckets.Count + 1) : keyHint;
+                    }
+                    QuotaBucket bucket = BuildBucketFromDict(id, dict);
+                    if (bucket != null)
+                    {
+                        JsonHelpers.AddBucketIfUnique(snapshot, bucket);
+                        return;
+                    }
+                }
+
+                foreach (KeyValuePair<string, object> kv in dict)
+                {
+                    WalkAndExtractRemainingFraction(kv.Value, kv.Key, snapshot, depth + 1);
+                }
+                return;
+            }
+
+            if (node is string) return;
+
+            IEnumerable arr = node as IEnumerable;
+            if (arr != null)
+            {
+                int idx = 0;
+                foreach (object elem in arr)
+                {
+                    WalkAndExtractRemainingFraction(elem, string.Format("{0}-{1}", keyHint, idx), snapshot, depth + 1);
+                    idx++;
+                }
+            }
+        }
+
+        private static QuotaBucket BuildBucketFromDict(string id, Dictionary<string, object> dict)
+        {
+            double fraction;
+            if (!JsonHelpers.TryGetDouble(dict, out fraction, "remaining_fraction", "remainingFraction"))
+            {
+                return null;
+            }
+
+            string effectiveId = !string.IsNullOrEmpty(id) ? id : JsonHelpers.GetString(dict, "id", "name");
+            if (string.IsNullOrEmpty(effectiveId)) effectiveId = "default";
+
+            QuotaBucket bucket = new QuotaBucket();
+            bucket.Id = effectiveId;
+            bucket.Window = FormatWindow(JsonHelpers.GetString(dict, "window"));
+            bucket.DisplayName = PrettifyLabel(effectiveId);
+            bucket.RemainingFraction = fraction;
+            bucket.Disabled = JsonHelpers.GetBool(dict, "disabled");
+
+            object resetObj = JsonHelpers.GetObject(dict, "reset_time", "resetTime");
+            bucket.ResetTimeUtc = JsonHelpers.ParseTimestamp(resetObj);
+
+            long resetSec;
+            if (JsonHelpers.TryGetLong(dict, out resetSec, "reset_in_seconds", "resetInSeconds") && resetSec > 0)
+            {
+                bucket.ResetInSeconds = resetSec;
+                if (!bucket.ResetTimeUtc.HasValue)
+                {
+                    bucket.ResetTimeUtc = DateTime.UtcNow.AddSeconds((double)resetSec);
+                }
+            }
+            return bucket;
+        }
+
+        private static void ParsePlainTextLines(string text, ProviderSnapshot snapshot)
+        {
+            MatchCollection matches = TextQuotaLineRegex.Matches(text);
+            for (int i = 0; i < matches.Count; i++)
+            {
+                Match m = matches[i];
+                string label = m.Groups["label"].Value.Trim();
+                string pctStr = m.Groups["pct"].Value.Trim();
+                double pct;
+                if (double.TryParse(pctStr, NumberStyles.Float, CultureInfo.InvariantCulture, out pct))
+                {
+                    if (pct >= 0.0 && pct <= 100.0)
+                    {
+                        QuotaBucket b = new QuotaBucket();
+                        b.Id = label.ToLowerInvariant().Replace(" ", "-");
+                        b.DisplayName = label;
+                        b.RemainingFraction = pct / 100.0;
+                        JsonHelpers.AddBucketIfUnique(snapshot, b);
+                    }
+                }
+            }
+        }
+
+        private static string FormatWindow(string window)
+        {
+            if (string.IsNullOrWhiteSpace(window)) return string.Empty;
+            string w = window.Trim().ToLowerInvariant();
+            if (w == "7 days" || w == "7d" || w == "weekly") return "7d";
+            if (w == "5 hours" || w == "5h") return "5h";
+            return window.Trim();
+        }
+
+        private static string PrettifyLabel(string id)
+        {
+            string lower = (id ?? string.Empty).ToLowerInvariant();
+            if (lower == "gemini-5h" || lower == "gemini-5-hour") return "Gemini 5h";
+            if (lower == "gemini-weekly" || lower == "gemini-7d") return "Gemini Tuần";
+            if (lower == "claude-weekly" || lower == "claude-gpt-weekly" || lower == "claude-gpt") return "Claude / GPT";
+            if (lower == "claude-5h") return "Claude / GPT 5h";
+
+            string cleaned = (id ?? string.Empty).Replace("-", " ").Replace("_", " ").Trim();
+            if (string.IsNullOrEmpty(cleaned)) return "Quota";
+            TextInfo ti = CultureInfo.InvariantCulture.TextInfo;
+            string titled = ti.ToTitleCase(cleaned);
+            return titled.Replace("Gpt", "GPT").Replace("5h", "5h").Replace("Weekly", "Tuần");
+        }
+    }
+
+    public static class ClaudeParser
+    {
+        public static ProviderSnapshot ParseStatusLineJson(string json, DateTime fileWriteUtc)
+        {
+            ProviderSnapshot snapshot = ProviderSnapshot.CreateDefault(ProviderId.Claude);
+            snapshot.Source = "statusline";
+            snapshot.FetchedAtUtc = fileWriteUtc;
+            snapshot.RawOutput = json ?? string.Empty;
+
+            Dictionary<string, object> root = JsonHelpers.TryDeserializeObject(json);
+            if (root == null)
+            {
+                snapshot.Status = ProviderStatus.Error;
+                snapshot.Message = "Dữ liệu Claude statusLine không hợp lệ.";
+                return snapshot;
+            }
+
+            Dictionary<string, object> modelDict = JsonHelpers.GetObject(root, "model") as Dictionary<string, object>;
+            if (modelDict != null)
+            {
+                snapshot.Plan = JsonHelpers.GetString(modelDict, "display_name", "name", "id");
+            }
+
+            Dictionary<string, object> rateLimits = JsonHelpers.GetObject(root, "rate_limits") as Dictionary<string, object>;
+            if (rateLimits == null)
+            {
+                snapshot.Status = ProviderStatus.WaitingForData;
+                snapshot.Message = "Đã kết nối Claude — sẽ hiện quota sau lượt chat đầu tiên.";
+                return snapshot;
+            }
+
+            ParseClaudeBucket(rateLimits, "five_hour", "Claude 5h", "5h", snapshot, false);
+            ParseClaudeBucket(rateLimits, "seven_day", "Claude Tuần", "7d", snapshot, false);
+            ParseClaudeBucket(rateLimits, "spend_limit", "Hạn mức chi", "spend", snapshot, true);
+
+            foreach (KeyValuePair<string, object> kv in rateLimits)
+            {
+                if (string.Equals(kv.Key, "five_hour", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(kv.Key, "seven_day", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(kv.Key, "spend_limit", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                ParseClaudeBucket(rateLimits, kv.Key, kv.Key.Replace("_", " "), string.Empty, snapshot, false);
+            }
+
+            if (snapshot.Buckets.Count > 0)
+            {
+                snapshot.Status = ProviderStatus.Ok;
+            }
+            else
+            {
+                snapshot.Status = ProviderStatus.WaitingForData;
+                snapshot.Message = "Đã kết nối Claude — đang chờ dữ liệu rate_limits.";
+            }
+
+            return snapshot;
+        }
+
+        private static void ParseClaudeBucket(
+            Dictionary<string, object> rateLimits,
+            string key,
+            string label,
+            string window,
+            ProviderSnapshot snapshot,
+            bool isSpendLimit)
+        {
+            Dictionary<string, object> bDict = JsonHelpers.GetObject(rateLimits, key) as Dictionary<string, object>;
+            if (bDict == null) return;
+
+            double remainingFraction;
+            double usedPct;
+            double remPct;
+            double remFracDirect;
+
+            if (JsonHelpers.TryGetDouble(bDict, out usedPct, "used_percentage", "used_percent"))
+            {
+                remainingFraction = 1.0 - (usedPct / 100.0);
+            }
+            else if (JsonHelpers.TryGetDouble(bDict, out remPct, "remaining_percentage", "remaining_percent"))
+            {
+                remainingFraction = remPct / 100.0;
+            }
+            else if (JsonHelpers.TryGetDouble(bDict, out remFracDirect, "remaining_fraction", "remainingFraction"))
+            {
+                remainingFraction = remFracDirect;
+            }
+            else
+            {
+                return;
+            }
+
+            QuotaBucket bucket = new QuotaBucket();
+            bucket.Id = key;
+            bucket.DisplayName = label;
+            bucket.Window = window;
+            bucket.RemainingFraction = remainingFraction;
+            bucket.ResetTimeUtc = JsonHelpers.ParseTimestamp(JsonHelpers.GetObject(bDict, "resets_at", "reset_time"));
+
+            if (isSpendLimit)
+            {
+                double usedUsd;
+                double limitUsd;
+                if (JsonHelpers.TryGetDouble(bDict, out usedUsd, "used_usd") &&
+                    JsonHelpers.TryGetDouble(bDict, out limitUsd, "limit_usd"))
+                {
+                    bucket.ExtraNote = string.Format("${0:F2} / ${1:F2}", usedUsd, limitUsd);
+                }
+            }
+
+            JsonHelpers.AddBucketIfUnique(snapshot, bucket);
+        }
+    }
+
+    public static class CodexParser
+    {
+        public static ProviderSnapshot ParseSessionJsonlLines(string[] lines, DateTime fileWriteUtc)
+        {
+            ProviderSnapshot snapshot = ProviderSnapshot.CreateDefault(ProviderId.Codex);
+            snapshot.Source = "session-log";
+            snapshot.FetchedAtUtc = fileWriteUtc;
+
+            if (lines == null || lines.Length == 0)
+            {
+                snapshot.Status = ProviderStatus.WaitingForData;
+                snapshot.Message = "Đã thấy phiên Codex — chưa có dữ liệu rate_limits.";
+                return snapshot;
+            }
+
+            for (int i = lines.Length - 1; i >= 0; i--)
+            {
+                string line = lines[i];
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                if (line.IndexOf("rate_limits", StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                Dictionary<string, object> root = JsonHelpers.TryDeserializeObject(line);
+                if (root == null) continue;
+
+                Dictionary<string, object> payload = JsonHelpers.GetObject(root, "payload") as Dictionary<string, object>;
+                Dictionary<string, object> rateLimits = null;
+                if (payload != null)
+                {
+                    rateLimits = JsonHelpers.GetObject(payload, "rate_limits") as Dictionary<string, object>;
+                }
+                if (rateLimits == null)
+                {
+                    rateLimits = JsonHelpers.GetObject(root, "rate_limits") as Dictionary<string, object>;
+                }
+                if (rateLimits == null) continue;
+
+                string limitId = JsonHelpers.GetString(rateLimits, "limit_id", "plan_type");
+                if (!string.IsNullOrEmpty(limitId))
+                {
+                    snapshot.Plan = limitId;
+                }
+
+                ParseCodexWindow(rateLimits, "primary", snapshot);
+                ParseCodexWindow(rateLimits, "secondary", snapshot);
+
+                if (snapshot.Buckets.Count > 0)
+                {
+                    snapshot.Status = ProviderStatus.Ok;
+                    return snapshot;
+                }
+            }
+
+            snapshot.Status = ProviderStatus.WaitingForData;
+            snapshot.Message = "Đã thấy phiên Codex — chưa có dữ liệu rate_limits.";
+            return snapshot;
+        }
+
+        private static void ParseCodexWindow(Dictionary<string, object> rateLimits, string key, ProviderSnapshot snapshot)
+        {
+            Dictionary<string, object> win = JsonHelpers.GetObject(rateLimits, key) as Dictionary<string, object>;
+            if (win == null) return;
+
+            double usedPct;
+            double remPct;
+            double remFrac;
+            double remainingFraction;
+
+            if (JsonHelpers.TryGetDouble(win, out usedPct, "used_percent", "used_percentage"))
+            {
+                remainingFraction = 1.0 - (usedPct / 100.0);
+            }
+            else if (JsonHelpers.TryGetDouble(win, out remPct, "remaining_percent", "remaining_percentage"))
+            {
+                remainingFraction = remPct / 100.0;
+            }
+            else if (JsonHelpers.TryGetDouble(win, out remFrac, "remaining_fraction", "remainingFraction"))
+            {
+                remainingFraction = remFrac;
+            }
+            else
+            {
+                return;
+            }
+
+            long windowMinutes = 0;
+            JsonHelpers.TryGetLong(win, out windowMinutes, "window_minutes");
+
+            string label;
+            string windowTag;
+            if (windowMinutes > 0 && windowMinutes <= 360)
+            {
+                long hrs = windowMinutes / 60;
+                label = hrs > 0 ? string.Format("Codex {0}h", hrs) : string.Format("Codex {0}m", windowMinutes);
+                windowTag = hrs > 0 ? string.Format("{0}h", hrs) : string.Format("{0}m", windowMinutes);
+            }
+            else if (windowMinutes >= 1440)
+            {
+                label = "Codex Tuần";
+                windowTag = "7d";
+            }
+            else if (windowMinutes > 0)
+            {
+                label = string.Format("Codex {0}m", windowMinutes);
+                windowTag = string.Format("{0}m", windowMinutes);
+            }
+            else
+            {
+                label = string.Equals(key, "secondary", StringComparison.OrdinalIgnoreCase) ? "Codex Tuần" : "Codex 5h";
+                windowTag = string.Equals(key, "secondary", StringComparison.OrdinalIgnoreCase) ? "7d" : "5h";
+            }
+
+            QuotaBucket bucket = new QuotaBucket();
+            bucket.Id = key;
+            bucket.DisplayName = label;
+            bucket.Window = windowTag;
+            bucket.RemainingFraction = remainingFraction;
+            bucket.ResetTimeUtc = JsonHelpers.ParseTimestamp(JsonHelpers.GetObject(win, "resets_at", "reset_time"));
+
+            JsonHelpers.AddBucketIfUnique(snapshot, bucket);
+        }
+    }
+}
