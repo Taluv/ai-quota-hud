@@ -1,6 +1,6 @@
 # AI Quota HUD
 
-A lightweight, native Windows WPF corner overlay that monitors your remaining AI coding quota across **Google Antigravity (`agy`)**, **Claude Code (`claude`)**, and **OpenAI Codex CLI (`codex`)** — always on top, zero-dependency `.exe`, with a System Tray icon.
+A lightweight corner overlay for **Windows, macOS, and Linux** that monitors your remaining AI coding quota across **Google Antigravity (`agy`)**, **Claude Code (`claude`)**, and **OpenAI Codex CLI (`codex`)** — always on top, with a System Tray / Menu Bar icon.
 
 ![AI Quota HUD Preview](assets/preview.png)
 
@@ -14,61 +14,76 @@ A lightweight, native Windows WPF corner overlay that monitors your remaining AI
   - **Codex CLI (`CDX`)** — via official local session logs (`~/.codex/sessions/**/*.jsonl`, reading `token_count` / `rate_limits`).
 - **2 Display Modes:**
   - **Expanded Card:** Filter tabs (`All | AGY | Claude | Codex`), per-bucket health bars (Green ≥ 50%, Amber 20–49%, Red < 20%), and live reset countdowns.
-  - **Compact Pill:** Ultra-small single-line corner strip (`AGY 84% · CLD 58% · CDX 74%`). Double-click the header or click `▸` / `▾` to toggle.
+  - **Compact Pill:** Ultra-small single-line corner strip (`AGY 62% · CLD 58% · CDX 74%`). Double-click the header or click `▸` / `▾` to toggle.
 - **Instant Corner Controls:**
-  - `⇄` Snap Left / Right
-  - `⇕` Snap Top / Bottom
+  - `⇄` Snap Left / Right & `⇕` Snap Top / Bottom
   - Free drag-and-drop anywhere on screen
   - 1-click **Thoát Demo** button in the header whenever Demo Mode is active
-- **System Tray & Smart Visibility:**
-  - Color-coded tray badge reflecting your lowest active quota
-  - Configurable polling interval (`30s` / `1m` / `2m` / `5m`), opacity, provider toggles, **"Only show when AI app is running"**, and **"Run at Windows startup"**.
+- **Cross-Platform Native Builds:**
+  - **Windows:** Native C# WPF executable (~80 KB, zero extra runtime/SDK required).
+  - **macOS & Linux:** PySide6 implementation (`crossplatform/`) with automated GitHub Actions builds.
 
 ## Quick Start
 
-### Option A: Download Release (for GitHub users)
-Download `AIQuotaHUD.exe` from the **Releases** page and double-click to run.
+### Windows
+1. Download `AIQuotaHUD-windows-x64.exe` (or `AIQuotaHUD.exe`) from the **Releases** page and double-click to run.
+2. Or build locally using the built-in Windows C# compiler (no .NET SDK needed):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\build.ps1
+   ```
 
-### Option B: Build Locally (No .NET SDK Required)
-Windows includes the .NET Framework C# compiler (`csc.exe`) out of the box:
+### macOS
+1. Download `AIQuotaHUD-macos-arm64.zip` from **Releases**, unzip, and open `AIQuotaHUD.app` (on first launch, right-click → **Open** if Gatekeeper prompts for an unsigned app).
+2. Or run directly from source:
+   ```bash
+   python3 -m pip install -r crossplatform/requirements.txt
+   python3 crossplatform/main.py
+   ```
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
-```
-
-The standalone binary is output to `dist\AIQuotaHUD.exe`.
+### Linux
+1. Download `AIQuotaHUD-linux-x64.tar.gz` from **Releases**, extract, and run:
+   ```bash
+   tar -xzf AIQuotaHUD-linux-x64.tar.gz
+   chmod +x AIQuotaHUD
+   ./AIQuotaHUD
+   ```
+2. Or run directly from source:
+   ```bash
+   python3 -m pip install -r crossplatform/requirements.txt
+   python3 crossplatform/main.py
+   ```
 
 ## Connecting Each Provider
 
 ### 1. Google Antigravity (`agy`)
 Install the official Antigravity CLI and sign in once:
 
-```powershell
-irm https://antigravity.google/cli/install.ps1 | iex
-agy
-```
+- **Windows (PowerShell):**
+  ```powershell
+  irm https://antigravity.google/cli/install.ps1 | iex
+  agy
+  ```
+- **macOS / Linux:**
+  ```bash
+  curl -fsSL https://antigravity.google/cli/install.sh | sh
+  agy
+  ```
 
 *(You can also click **Cài agy** / **Đăng nhập agy** directly inside the HUD.)*
 
 ### 2. Claude Code (`claude`)
-Click **Kết nối Claude** directly on the HUD (it writes a local bridge script to `%LOCALAPPDATA%\AIQuotaHUD\statusline-claude.ps1` and safely merges `statusLine` into `~/.claude/settings.json` with a `.bak` backup).
-
-Or configure `~/.claude/settings.json` manually:
-
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"<path-to-repo>\\scripts\\statusline-claude.ps1\""
-  }
-}
-```
+Click **Kết nối Claude** directly on the HUD:
+- On **Windows**, it creates `%LOCALAPPDATA%\AIQuotaHUD\statusline-claude.ps1` and safely merges `statusLine` into `%USERPROFILE%\.claude\settings.json` (with a `.bak` backup).
+- On **macOS / Linux**, it creates `statusline-claude.sh` in the app config folder (`~/Library/Application Support/AIQuotaHUD/` on macOS, `~/.config/ai-quota-hud/` on Linux) and safely merges `statusLine` into `~/.claude/settings.json` (with a `.bak` backup).
 
 Once connected, Claude Code pushes live `rate_limits` (`five_hour`, `seven_day`, `spend_limit`) automatically after each turn.
 
 ### 3. OpenAI Codex CLI (`codex`)
-No extra setup needed! As soon as you chat in Codex CLI, the HUD automatically reads the newest `rate_limits` entry from `%USERPROFILE%\.codex\sessions\**\*.jsonl` (opened with `FileShare.ReadWrite` so active sessions are never locked).
+No extra setup needed! As soon as you chat in Codex CLI, the HUD automatically reads the newest `rate_limits` entry from `~/.codex/sessions/**/*.jsonl`.
 
-## Publishing to GitHub
-- `dist/` is excluded via `.gitignore` — attach `dist\AIQuotaHUD.exe` to a **GitHub Release** instead of committing binaries to Git.
-- Personal settings and cached quota files are stored in `%LOCALAPPDATA%\AIQuotaHUD\`, never inside the repository.
+## Automated Multi-OS Releases (GitHub Actions)
+- **CI (`.github/workflows/ci.yml`):** Automatically builds & self-tests Windows C# and runs Python unit tests on Ubuntu and macOS on every push/PR to `main`.
+- **Multi-OS Release (`.github/workflows/release.yml`):** Pushing any version tag (e.g., `git tag v1.1.0 && git push origin v1.1.0`) automatically builds and publishes:
+  - `AIQuotaHUD-windows-x64.exe`
+  - `AIQuotaHUD-macos-arm64.zip`
+  - `AIQuotaHUD-linux-x64.tar.gz`

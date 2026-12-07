@@ -1,0 +1,391 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from .models import (
+    AppSettings,
+    MultiQuotaSnapshot,
+    ProviderId,
+    ProviderSnapshot,
+    ProviderStatus,
+    get_agy_cache_path,
+    get_claude_bridge_script_path,
+    get_claude_cache_path,
+)
+from .parsers import parse_antigravity, parse_claude_statusline, parse_codex_jsonl_lines
+
+POSIX_CLAUDE_BRIDGE_CONTENT = """#!/usr/bin/env bash
+set -u
+
+RAW="$(cat)"
+[ -z "${RAW// /}" ] && exit 0
+
+OS_NAME="$(uname -s 2>/dev/null || echo Linux)"
+if [ "$OS_NAME" = "Darwin" ]; then
+  CACHE_DIR="$HOME/Library/Application Support/AIQuotaHUD"
+else
+  CACHE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ai-quota-hud"
+fi
+
+mkdir -p "$CACHE_DIR"
+CACHE_FILE="$CACHE_DIR/claude_quota.json"
+TMP_FILE="$CACHE_FILE.tmp.$$"
+
+printf '%s' "$RAW" > "$TMP_FILE" && mv -f "$TMP_FILE" "$CACHE_FILE"
+
+if command -v python3 >/dev/null 2>&1; then
+  printf '%s' "$RAW" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    parts = []
+    m = d.get("model") or {}
+    if m.get("display_name"):
+        parts.append(str(m["display_name"]))
+    rl = d.get("rate_limits") or {}
+    fh = rl.get("five_hour") or {}
+    if fh.get("used_percentage") is not None:
+        parts.append(f"5h:{round(100 - float(fh[\\"used_percentage\\"]))}%")
+    sd = rl.get("seven_day") or {}
+    if sd.get("used_percentage") is not None:
+        parts.append(f"7d:{round(100 - float(sd[\\"used_percentage\\"]))}%")
+    if parts:
+        print(" | ".join(parts))
+except Exception:
+    pass
+' 2>/dev/null || true
+fi
+"""
+
+
+def _looks_like_auth_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(
+        kw in low
+        for kw in (
+            "not logged in",
+            "not authenticated",
+            "unauthorized",
+            "please sign in",
+            "login required",
+            "authenticate",
+            "credentials",
+        )
+    )
+
+
+def _short_error(raw: str, timed_out: bool) -> str:
+    if timed_out:
+        return "Lệnh agy phản hồi quá lâu (timeout)."
+    single = " ".join((raw or "").split()).strip()
+    if not single:
+        return "Không đọc được quota từ agy."
+    return single[:87] + "..." if len(single) > 90 else single
+
+
+class AntigravityProvider:
+    id = ProviderId.ANTIGRAVITY
+
+    @staticmethod
+    def find_executable(settings: Optional[AppSettings] = None) -> str:
+        if settings and settings.agy_path:
+            custom = Path(settings.agy_path.strip()).expanduser()
+            if custom.is_file():
+                return str(custom)
+
+        found = shutil.which("agy")
+        if found:
+            return found
+
+        home = Path.home()
+        candidates = [
+            home / ".local" / "bin" / "agy",
+            home / "Library" / "Application Support" / "agy" / "bin" / "agy",
+            Path("/opt/homebrew/bin/agy"),
+            Path("/usr/local/bin/agy"),
+        ]
+        if sys.platform.startswith("win"):
+            local_app_data = Path(os.environ.get("LOCALAPPDATA") or str(home / "AppData" / "Local"))
+            candidates.extend(
+                [
+                    local_app_data / "agy" / "bin" / "agy.exe",
+                    local_app_data / "agy" / "bin" / "agy.cmd",
+                    local_app_data / "Antigravity" / "agy.exe",
+                ]
+            )
+
+        for cand in candidates:
+            if cand.is_file():
+                return str(cand)
+        return ""
+
+    @staticmethod
+    def _read_fresh_cache() -> Optional[ProviderSnapshot]:
+        cache_path = get_agy_cache_path()
+        if not cache_path.is_file():
+            return None
+        try:
+            mtime = datetime.fromtimestamp(cache_path.stat().st_mtime, tz=timezone.utc)
+            if (datetime.now(timezone.utc) - mtime).total_seconds() > 120:
+                return None
+            raw = cache_path.read_text(encoding="utf-8", errors="replace")
+            if not raw.strip():
+                return None
+            snap = parse_antigravity(raw, source="statusline")
+            if snap.status == ProviderStatus.OK and snap.buckets:
+                snap.fetched_at_utc = mtime
+                return snap
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _run_cli(exe_path: str, args: List[str]) -> Tuple[int, str, str, bool]:
+        kwargs = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": 20,
+        }
+        if sys.platform.startswith("win"):
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.run([exe_path] + args, **kwargs)
+            return proc.returncode, proc.stdout or "", proc.stderr or "", False
+        except subprocess.TimeoutExpired as exc:
+            out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            return -1, out, err, True
+        except Exception as exc:
+            return -1, "", str(exc), False
+
+    def fetch(self, settings: Optional[AppSettings] = None) -> ProviderSnapshot:
+        cached = self._read_fresh_cache()
+        if cached is not None:
+            return cached
+
+        exe = self.find_executable(settings)
+        if not exe:
+            snap = ProviderSnapshot.create_default(ProviderId.ANTIGRAVITY)
+            snap.status = ProviderStatus.NOT_INSTALLED
+            snap.message = "Chưa cài Antigravity CLI (agy)."
+            return snap
+
+        _rc1, out1, err1, to1 = self._run_cli(exe, ["-p", "/usage", "--output-format", "json"])
+        parsed1 = parse_antigravity(out1, source="agy")
+        if parsed1.status == ProviderStatus.OK and parsed1.buckets:
+            return parsed1
+
+        if _looks_like_auth_error(out1 + "\n" + err1):
+            auth_snap = ProviderSnapshot.create_default(ProviderId.ANTIGRAVITY)
+            auth_snap.status = ProviderStatus.NEEDS_SETUP
+            auth_snap.message = "Cần đăng nhập agy CLI 1 lần."
+            return auth_snap
+
+        _rc2, out2, err2, to2 = self._run_cli(exe, ["usage", "--json"])
+        parsed2 = parse_antigravity(out2, source="agy")
+        if parsed2.status == ProviderStatus.OK and parsed2.buckets:
+            return parsed2
+
+        if _looks_like_auth_error(out2 + "\n" + err2):
+            auth_snap2 = ProviderSnapshot.create_default(ProviderId.ANTIGRAVITY)
+            auth_snap2.status = ProviderStatus.NEEDS_SETUP
+            auth_snap2.message = "Cần đăng nhập agy CLI 1 lần."
+            return auth_snap2
+
+        err_snap = ProviderSnapshot.create_default(ProviderId.ANTIGRAVITY)
+        err_snap.status = ProviderStatus.ERROR
+        snippet = err1 or out1 or err2 or out2
+        err_snap.message = _short_error(snippet, to1 or to2)
+        return err_snap
+
+
+class ClaudeProvider:
+    id = ProviderId.CLAUDE
+
+    @staticmethod
+    def _claude_dir() -> Path:
+        return Path.home() / ".claude"
+
+    @staticmethod
+    def _claude_settings_path() -> Path:
+        return Path.home() / ".claude" / "settings.json"
+
+    @classmethod
+    def is_installed(cls) -> bool:
+        if cls._claude_dir().is_dir():
+            return True
+        return shutil.which("claude") is not None
+
+    @classmethod
+    def is_bridge_configured(cls) -> bool:
+        settings_path = cls._claude_settings_path()
+        if not settings_path.is_file():
+            return False
+        try:
+            text = settings_path.read_text(encoding="utf-8", errors="replace")
+            return "statusline-claude" in text.lower()
+        except Exception:
+            return False
+
+    def fetch(self, settings: Optional[AppSettings] = None) -> ProviderSnapshot:
+        cache_path = get_claude_cache_path()
+        if cache_path.is_file():
+            try:
+                mtime = datetime.fromtimestamp(cache_path.stat().st_mtime, tz=timezone.utc)
+                raw = cache_path.read_text(encoding="utf-8", errors="replace")
+                if raw.strip():
+                    parsed = parse_claude_statusline(raw, fetched_at_utc=mtime)
+                    if parsed.status in (ProviderStatus.OK, ProviderStatus.WAITING_FOR_DATA):
+                        return parsed
+            except Exception:
+                pass
+
+        if not self.is_installed():
+            snap = ProviderSnapshot.create_default(ProviderId.CLAUDE)
+            snap.status = ProviderStatus.NOT_INSTALLED
+            snap.message = "Chưa phát hiện Claude Code trên máy."
+            return snap
+
+        if self.is_bridge_configured():
+            snap = ProviderSnapshot.create_default(ProviderId.CLAUDE)
+            snap.status = ProviderStatus.WAITING_FOR_DATA
+            snap.message = "Đã nối bridge — chat 1 lượt trong Claude Code để hiện quota."
+            return snap
+
+        snap = ProviderSnapshot.create_default(ProviderId.CLAUDE)
+        snap.status = ProviderStatus.NEEDS_SETUP
+        snap.message = "Chưa nối statusLine của Claude Code."
+        return snap
+
+    @classmethod
+    def configure_statusline_bridge(
+        cls,
+        settings_path: Optional[Path] = None,
+        script_path: Optional[Path] = None,
+    ) -> Tuple[bool, str]:
+        try:
+            target_script = script_path or get_claude_bridge_script_path()
+            target_script.parent.mkdir(parents=True, exist_ok=True)
+            target_script.write_text(POSIX_CLAUDE_BRIDGE_CONTENT, encoding="utf-8")
+            try:
+                mode = target_script.stat().st_mode
+                target_script.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            except Exception:
+                pass
+
+            target_settings = settings_path or cls._claude_settings_path()
+            target_settings.parent.mkdir(parents=True, exist_ok=True)
+
+            data: Dict[str, object] = {}
+            if target_settings.is_file():
+                try:
+                    shutil.copy2(target_settings, Path(str(target_settings) + ".bak"))
+                except Exception:
+                    pass
+                try:
+                    loaded = json.loads(target_settings.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except Exception:
+                    data = {}
+
+            data["statusLine"] = {
+                "type": "command",
+                "command": f'"{target_script}"',
+            }
+            target_settings.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            return True, "Đã cấu hình statusLine cho Claude Code!"
+        except Exception as exc:
+            return False, f"Lỗi cấu hình Claude: {exc}"
+
+
+class CodexProvider:
+    id = ProviderId.CODEX
+
+    def __init__(self, codex_dir: Optional[Path] = None) -> None:
+        self._codex_dir = codex_dir
+
+    def _get_codex_dir(self) -> Path:
+        return self._codex_dir or (Path.home() / ".codex")
+
+    def is_installed(self) -> bool:
+        if self._get_codex_dir().is_dir():
+            return True
+        return shutil.which("codex") is not None
+
+    def fetch(self, settings: Optional[AppSettings] = None) -> ProviderSnapshot:
+        sessions_dir = self._get_codex_dir() / "sessions"
+        if sessions_dir.is_dir():
+            try:
+                files = sorted(
+                    sessions_dir.rglob("*.jsonl"),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                fallback_waiting: Optional[ProviderSnapshot] = None
+                for path in files[:5]:
+                    mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+                    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                    parsed = parse_codex_jsonl_lines(lines, fetched_at_utc=mtime)
+                    if parsed.status == ProviderStatus.OK and parsed.buckets:
+                        return parsed
+                    if fallback_waiting is None:
+                        fallback_waiting = parsed
+                if fallback_waiting is not None:
+                    return fallback_waiting
+            except Exception:
+                pass
+
+        if self.is_installed():
+            snap = ProviderSnapshot.create_default(ProviderId.CODEX)
+            snap.status = ProviderStatus.WAITING_FOR_DATA
+            snap.message = "Chưa có phiên Codex nào. Mở Codex chat 1 lượt để hiện quota."
+            return snap
+
+        snap = ProviderSnapshot.create_default(ProviderId.CODEX)
+        snap.status = ProviderStatus.NOT_INSTALLED
+        snap.message = "Chưa phát hiện Codex CLI trên máy."
+        return snap
+
+
+class QuotaAggregator:
+    @staticmethod
+    def fetch_all(settings: Optional[AppSettings] = None) -> MultiQuotaSnapshot:
+        if settings and settings.demo_mode:
+            return MultiQuotaSnapshot.create_demo()
+
+        providers = []
+        if settings is None or settings.enable_antigravity:
+            providers.append(AntigravityProvider())
+        if settings is None or settings.enable_claude:
+            providers.append(ClaudeProvider())
+        if settings is None or settings.enable_codex:
+            providers.append(CodexProvider())
+
+        result = MultiQuotaSnapshot(is_demo=False, fetched_at_utc=datetime.now(timezone.utc))
+        if not providers:
+            return result
+
+        def _run_one(prov) -> ProviderSnapshot:
+            try:
+                return prov.fetch(settings)
+            except Exception as exc:
+                err = ProviderSnapshot.create_default(prov.id)
+                err.status = ProviderStatus.ERROR
+                err.message = str(exc)
+                return err
+
+        with ThreadPoolExecutor(max_workers=len(providers)) as pool:
+            result.providers = list(pool.map(_run_one, providers))
+        return result

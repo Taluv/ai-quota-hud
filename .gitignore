@@ -5,3 +5,11 @@ obj/
 *.bak
 .vs/
 *.user
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+crossplatform/build/
+crossplatform/dist/
+*.spec
+release-assets/

@@ -1,0 +1,449 @@
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional
+
+from .models import ProviderId, ProviderSnapshot, ProviderStatus, QuotaBucket
+
+TEXT_QUOTA_LINE_RE = re.compile(
+    r"(?P<label>[A-Za-z0-9][A-Za-z0-9\s\-\/_().]{1,36}?)\s*[:\-|]\s*(?P<pct>\d{1,3}(?:\.\d+)?)\s*%",
+    re.MULTILINE,
+)
+
+
+def _strip_bom(text: str) -> str:
+    if not text:
+        return ""
+    return text.lstrip("\ufeff").strip()
+
+
+def _try_deserialize_dict(text: str) -> Optional[Dict[str, Any]]:
+    clean = _strip_bom(text)
+    if not clean:
+        return None
+    try:
+        obj = json.loads(clean)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+
+    first_brace = clean.find("{")
+    last_brace = clean.rfind("}")
+    if first_brace >= 0 and last_brace > first_brace:
+        try:
+            obj2 = json.loads(clean[first_brace : last_brace + 1])
+            if isinstance(obj2, dict):
+                return obj2
+        except Exception:
+            return None
+    return None
+
+
+def _get_ci(d: Dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in d:
+            return d[key]
+        low = key.lower()
+        for k, v in d.items():
+            if k.lower() == low:
+                return v
+    return None
+
+
+def _get_str(d: Dict[str, Any], *keys: str) -> str:
+    val = _get_ci(d, *keys)
+    return str(val).strip() if val is not None else ""
+
+
+def _try_float(d: Dict[str, Any], *keys: str) -> Optional[float]:
+    val = _get_ci(d, *keys)
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _try_int(d: Dict[str, Any], *keys: str) -> Optional[int]:
+    val = _get_ci(d, *keys)
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_timestamp(raw: Any) -> Optional[datetime]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return _from_unix_seconds(float(raw))
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return _from_unix_seconds(float(text))
+    except ValueError:
+        pass
+
+    try:
+        iso = text[:-1] + "+00:00" if text.endswith("Z") else text
+        dt = datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
+        return dt if dt.year > 1971 else None
+    except Exception:
+        return None
+
+
+def _from_unix_seconds(val: float) -> Optional[datetime]:
+    if val <= 0:
+        return None
+    if val > 1_000_000_000_000.0:
+        val /= 1000.0
+    dt = datetime.fromtimestamp(val, tz=timezone.utc)
+    return dt if dt.year > 1971 else None
+
+
+def _add_unique_bucket(snapshot: ProviderSnapshot, bucket: Optional[QuotaBucket]) -> None:
+    if bucket is None:
+        return
+    for existing in snapshot.buckets:
+        if existing.id.lower() == bucket.id.lower():
+            return
+    snapshot.buckets.append(bucket)
+
+
+def _format_agy_window(window: str) -> str:
+    w = (window or "").strip().lower()
+    if w in ("7 days", "7d", "weekly"):
+        return "7d"
+    if w in ("5 hours", "5h"):
+        return "5h"
+    return (window or "").strip()
+
+
+def _prettify_agy_label(bucket_id: str) -> str:
+    low = (bucket_id or "").lower()
+    if low in ("gemini-5h", "gemini-5-hour"):
+        return "Gemini 5h"
+    if low in ("gemini-weekly", "gemini-7d"):
+        return "Gemini Tuần"
+    if low in ("claude-weekly", "claude-gpt-weekly", "claude-gpt"):
+        return "Claude / GPT"
+    if low == "claude-5h":
+        return "Claude / GPT 5h"
+    cleaned = (bucket_id or "").replace("-", " ").replace("_", " ").strip()
+    if not cleaned:
+        return "Quota"
+    titled = cleaned.title()
+    return titled.replace("Gpt", "GPT").replace("5H", "5h").replace("Weekly", "Tuần")
+
+
+def _build_agy_bucket(bucket_id: str, d: Dict[str, Any]) -> Optional[QuotaBucket]:
+    fraction = _try_float(d, "remaining_fraction", "remainingFraction")
+    if fraction is None:
+        return None
+    effective_id = bucket_id or _get_str(d, "id", "name") or "default"
+    reset_dt = parse_timestamp(_get_ci(d, "reset_time", "resetTime"))
+    reset_sec = _try_int(d, "reset_in_seconds", "resetInSeconds")
+    if reset_sec is not None and reset_sec > 0 and reset_dt is None:
+        reset_dt = datetime.now(timezone.utc) + timedelta(seconds=reset_sec)
+
+    return QuotaBucket(
+        id=effective_id,
+        display_name=_prettify_agy_label(effective_id),
+        window=_format_agy_window(_get_str(d, "window")),
+        remaining_fraction=fraction,
+        reset_time_utc=reset_dt,
+        reset_in_seconds=reset_sec if (reset_sec and reset_sec > 0) else None,
+        disabled=bool(_get_ci(d, "disabled") or False),
+    )
+
+
+def _parse_agy_root(root: Dict[str, Any], snapshot: ProviderSnapshot) -> None:
+    if not snapshot.account:
+        snapshot.account = _get_str(root, "account", "email", "user_email")
+    if not snapshot.plan:
+        snapshot.plan = _get_str(root, "plan", "tier", "plan_name")
+
+    # Shape A: groups/buckets
+    groups = _get_ci(root, "groups")
+    if groups is None and isinstance(_get_ci(root, "data"), dict):
+        groups = _get_ci(_get_ci(root, "data"), "groups")
+    if groups is None and isinstance(_get_ci(root, "command"), dict):
+        cmd_data = _get_ci(_get_ci(root, "command"), "data")
+        if isinstance(cmd_data, dict):
+            groups = _get_ci(cmd_data, "groups")
+
+    if isinstance(groups, list):
+        for grp in groups:
+            if not isinstance(grp, dict):
+                continue
+            buckets = _get_ci(grp, "buckets")
+            if not isinstance(buckets, list):
+                continue
+            for b in buckets:
+                if isinstance(b, dict):
+                    _add_unique_bucket(snapshot, _build_agy_bucket(_get_str(b, "id", "name"), b))
+
+    # Shape B: quota map
+    quota_map = _get_ci(root, "quota")
+    if isinstance(quota_map, dict):
+        for key, val in quota_map.items():
+            if isinstance(val, dict):
+                _add_unique_bucket(snapshot, _build_agy_bucket(key, val))
+
+    # Shape C: structured_output / response envelope
+    structured = _get_ci(root, "structured_output", "structuredOutput")
+    if isinstance(structured, dict):
+        _parse_agy_root(structured, snapshot)
+
+    response_text = _get_str(root, "response", "text", "output")
+    if response_text:
+        inner = _try_deserialize_dict(response_text)
+        if inner is not None:
+            _parse_agy_root(inner, snapshot)
+        elif not snapshot.buckets:
+            _parse_plain_text_lines(response_text, snapshot)
+
+    if not snapshot.buckets:
+        _walk_remaining_fraction(root, "", snapshot, 0)
+
+
+def _walk_remaining_fraction(node: Any, key_hint: str, snapshot: ProviderSnapshot, depth: int) -> None:
+    if node is None or depth > 8:
+        return
+    if isinstance(node, dict):
+        frac = _try_float(node, "remaining_fraction", "remainingFraction")
+        if frac is not None:
+            bid = _get_str(node, "id", "name", "bucket") or key_hint or f"quota-{len(snapshot.buckets) + 1}"
+            _add_unique_bucket(snapshot, _build_agy_bucket(bid, node))
+            return
+        for k, v in node.items():
+            _walk_remaining_fraction(v, str(k), snapshot, depth + 1)
+    elif isinstance(node, list):
+        for idx, elem in enumerate(node):
+            _walk_remaining_fraction(elem, f"{key_hint}-{idx}", snapshot, depth + 1)
+
+
+def _parse_plain_text_lines(text: str, snapshot: ProviderSnapshot) -> None:
+    for m in TEXT_QUOTA_LINE_RE.finditer(text):
+        label = m.group("label").strip()
+        try:
+            pct = float(m.group("pct").strip())
+        except ValueError:
+            continue
+        if 0.0 <= pct <= 100.0:
+            _add_unique_bucket(
+                snapshot,
+                QuotaBucket(
+                    id=label.lower().replace(" ", "-"),
+                    display_name=label,
+                    remaining_fraction=pct / 100.0,
+                ),
+            )
+
+
+def parse_antigravity(raw_output: str, source: str = "agy") -> ProviderSnapshot:
+    snap = ProviderSnapshot.create_default(ProviderId.ANTIGRAVITY)
+    snap.source = source or "agy"
+    snap.fetched_at_utc = datetime.now(timezone.utc)
+    snap.raw_output = raw_output or ""
+
+    if not raw_output or not raw_output.strip():
+        snap.status = ProviderStatus.ERROR
+        snap.message = "Không nhận được dữ liệu từ agy."
+        return snap
+
+    root = _try_deserialize_dict(raw_output)
+    if root is not None:
+        _parse_agy_root(root, snap)
+
+    if not snap.buckets:
+        _parse_plain_text_lines(raw_output, snap)
+
+    if snap.buckets:
+        snap.status = ProviderStatus.OK
+    else:
+        snap.status = ProviderStatus.ERROR
+        snap.message = "Không tìm thấy dữ liệu quota trong phản hồi agy."
+    return snap
+
+
+def parse_claude_statusline(raw_json: str, fetched_at_utc: Optional[datetime] = None) -> ProviderSnapshot:
+    snap = ProviderSnapshot.create_default(ProviderId.CLAUDE)
+    snap.source = "statusline"
+    snap.fetched_at_utc = fetched_at_utc or datetime.now(timezone.utc)
+    snap.raw_output = raw_json or ""
+
+    root = _try_deserialize_dict(raw_json)
+    if root is None:
+        snap.status = ProviderStatus.ERROR
+        snap.message = "Dữ liệu Claude statusLine không hợp lệ."
+        return snap
+
+    model = _get_ci(root, "model")
+    if isinstance(model, dict):
+        snap.plan = _get_str(model, "display_name", "name", "id")
+
+    rate_limits = _get_ci(root, "rate_limits")
+    if not isinstance(rate_limits, dict):
+        snap.status = ProviderStatus.WAITING_FOR_DATA
+        snap.message = "Đã kết nối Claude — sẽ hiện quota sau lượt chat đầu tiên."
+        return snap
+
+    known = [
+        ("five_hour", "Claude 5h", "5h", False),
+        ("seven_day", "Claude Tuần", "7d", False),
+        ("spend_limit", "Hạn mức chi", "spend", True),
+    ]
+    seen_keys = set()
+    for key, label, win, is_spend in known:
+        seen_keys.add(key)
+        _parse_claude_bucket(rate_limits, key, label, win, snap, is_spend)
+
+    for key, _val in rate_limits.items():
+        if key.lower() in seen_keys:
+            continue
+        _parse_claude_bucket(rate_limits, key, key.replace("_", " "), "", snap, False)
+
+    if snap.buckets:
+        snap.status = ProviderStatus.OK
+    else:
+        snap.status = ProviderStatus.WAITING_FOR_DATA
+        snap.message = "Đã kết nối Claude — đang chờ dữ liệu rate_limits."
+    return snap
+
+
+def _parse_claude_bucket(
+    rate_limits: Dict[str, Any],
+    key: str,
+    label: str,
+    window: str,
+    snap: ProviderSnapshot,
+    is_spend: bool,
+) -> None:
+    b_dict = _get_ci(rate_limits, key)
+    if not isinstance(b_dict, dict):
+        return
+
+    used_pct = _try_float(b_dict, "used_percentage", "used_percent")
+    rem_pct = _try_float(b_dict, "remaining_percentage", "remaining_percent")
+    rem_frac = _try_float(b_dict, "remaining_fraction", "remainingFraction")
+
+    if used_pct is not None:
+        fraction = 1.0 - (used_pct / 100.0)
+    elif rem_pct is not None:
+        fraction = rem_pct / 100.0
+    elif rem_frac is not None:
+        fraction = rem_frac
+    else:
+        return
+
+    extra_note = ""
+    if is_spend:
+        used_usd = _try_float(b_dict, "used_usd")
+        limit_usd = _try_float(b_dict, "limit_usd")
+        if used_usd is not None and limit_usd is not None:
+            extra_note = f"${used_usd:.2f} / ${limit_usd:.2f}"
+
+    _add_unique_bucket(
+        snap,
+        QuotaBucket(
+            id=key,
+            display_name=label,
+            window=window,
+            remaining_fraction=fraction,
+            reset_time_utc=parse_timestamp(_get_ci(b_dict, "resets_at", "reset_time")),
+            extra_note=extra_note,
+        ),
+    )
+
+
+def parse_codex_jsonl_lines(lines: Iterable[str], fetched_at_utc: Optional[datetime] = None) -> ProviderSnapshot:
+    snap = ProviderSnapshot.create_default(ProviderId.CODEX)
+    snap.source = "session-log"
+    snap.fetched_at_utc = fetched_at_utc or datetime.now(timezone.utc)
+
+    line_list = list(lines)
+    for line in reversed(line_list):
+        if not line or "rate_limits" not in line.lower():
+            continue
+        root = _try_deserialize_dict(line)
+        if root is None:
+            continue
+        payload = _get_ci(root, "payload")
+        rate_limits = _get_ci(payload, "rate_limits") if isinstance(payload, dict) else None
+        if not isinstance(rate_limits, dict):
+            rate_limits = _get_ci(root, "rate_limits")
+        if not isinstance(rate_limits, dict):
+            continue
+
+        plan = _get_str(rate_limits, "limit_id", "plan_type")
+        if plan:
+            snap.plan = plan
+
+        _parse_codex_window(rate_limits, "primary", snap)
+        _parse_codex_window(rate_limits, "secondary", snap)
+
+        if snap.buckets:
+            snap.status = ProviderStatus.OK
+            return snap
+
+    snap.status = ProviderStatus.WAITING_FOR_DATA
+    snap.message = "Đã thấy phiên Codex — chưa có dữ liệu rate_limits."
+    return snap
+
+
+def _parse_codex_window(rate_limits: Dict[str, Any], key: str, snap: ProviderSnapshot) -> None:
+    win = _get_ci(rate_limits, key)
+    if not isinstance(win, dict):
+        return
+
+    used_pct = _try_float(win, "used_percent", "used_percentage")
+    rem_pct = _try_float(win, "remaining_percent", "remaining_percentage")
+    rem_frac = _try_float(win, "remaining_fraction", "remainingFraction")
+
+    if used_pct is not None:
+        fraction = 1.0 - (used_pct / 100.0)
+    elif rem_pct is not None:
+        fraction = rem_pct / 100.0
+    elif rem_frac is not None:
+        fraction = rem_frac
+    else:
+        return
+
+    mins = _try_int(win, "window_minutes") or 0
+    if 0 < mins <= 360:
+        hrs = mins // 60
+        label = f"Codex {hrs}h" if hrs > 0 else f"Codex {mins}m"
+        tag = f"{hrs}h" if hrs > 0 else f"{mins}m"
+    elif mins >= 1440:
+        label = "Codex Tuần"
+        tag = "7d"
+    elif mins > 0:
+        label = f"Codex {mins}m"
+        tag = f"{mins}m"
+    else:
+        is_sec = key.lower() == "secondary"
+        label = "Codex Tuần" if is_sec else "Codex 5h"
+        tag = "7d" if is_sec else "5h"
+
+    _add_unique_bucket(
+        snap,
+        QuotaBucket(
+            id=key,
+            display_name=label,
+            window=tag,
+            remaining_fraction=fraction,
+            reset_time_utc=parse_timestamp(_get_ci(win, "resets_at", "reset_time")),
+        ),
+    )
