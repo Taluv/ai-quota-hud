@@ -107,6 +107,14 @@ namespace AIQuotaHUD
             set { _disabled = value; }
         }
 
+        public bool IsThirdPartyBucket()
+        {
+            string id = (_id ?? string.Empty).ToLowerInvariant();
+            return id == "3p" || id.StartsWith("3p-", StringComparison.Ordinal) ||
+                   id.StartsWith("3p_", StringComparison.Ordinal) ||
+                   id.StartsWith("third-party", StringComparison.Ordinal);
+        }
+
         public int Percent
         {
             get
@@ -285,6 +293,78 @@ namespace AIQuotaHUD
                 }
             }
             return lowest != null ? lowest : _buckets[0];
+        }
+
+        public List<QuotaBucket> GetCompactBuckets()
+        {
+            List<QuotaBucket> result = new List<QuotaBucket>();
+            if (_buckets == null || _buckets.Count == 0)
+            {
+                return result;
+            }
+
+            List<QuotaBucket> pool = new List<QuotaBucket>();
+            for (int i = 0; i < _buckets.Count; i++)
+            {
+                if (!_buckets[i].Disabled)
+                {
+                    pool.Add(_buckets[i]);
+                }
+            }
+            if (pool.Count == 0)
+            {
+                pool.AddRange(_buckets);
+            }
+
+            QuotaBucket fiveHour = null;
+            QuotaBucket weekly = null;
+
+            // For Antigravity, prefer native Gemini buckets before 3P (Claude/GPT) buckets
+            for (int pass = 0; pass < 2; pass++)
+            {
+                bool allowThirdParty = (pass == 1) || (_provider != ProviderId.Antigravity);
+                for (int i = 0; i < pool.Count; i++)
+                {
+                    QuotaBucket b = pool[i];
+                    if (!allowThirdParty && b.IsThirdPartyBucket()) continue;
+
+                    string id = (b.Id ?? string.Empty).ToLowerInvariant();
+                    string win = (b.Window ?? string.Empty).ToLowerInvariant();
+                    if (fiveHour == null &&
+                        (id == "five_hour" || id == "primary" || id.IndexOf("5h", StringComparison.Ordinal) >= 0 || id.IndexOf("5-hour", StringComparison.Ordinal) >= 0 ||
+                         win.StartsWith("5h", StringComparison.Ordinal) || win.StartsWith("5 hour", StringComparison.Ordinal)))
+                    {
+                        fiveHour = b;
+                        continue;
+                    }
+                    if (weekly == null &&
+                        (id == "seven_day" || id == "secondary" || id.IndexOf("weekly", StringComparison.Ordinal) >= 0 || id.IndexOf("7d", StringComparison.Ordinal) >= 0 ||
+                         win.StartsWith("7d", StringComparison.Ordinal) || win.StartsWith("7 day", StringComparison.Ordinal) || win.StartsWith("week", StringComparison.Ordinal)))
+                    {
+                        weekly = b;
+                    }
+                }
+            }
+
+            if (weekly != null) result.Add(weekly);
+            if (fiveHour != null && !object.ReferenceEquals(fiveHour, weekly)) result.Add(fiveHour);
+
+            if (result.Count > 0)
+            {
+                return result;
+            }
+
+            for (int i = 0; i < pool.Count && result.Count < 2; i++)
+            {
+                string id = (pool[i].Id ?? string.Empty).ToLowerInvariant();
+                if (id == "spend_limit" && pool.Count > 1) continue;
+                result.Add(pool[i]);
+            }
+            if (result.Count == 0 && pool.Count > 0)
+            {
+                result.Add(pool[0]);
+            }
+            return result;
         }
 
         public static ProviderSnapshot CreateDefault(ProviderId id)
@@ -470,6 +550,7 @@ namespace AIQuotaHUD
 
     public class AppSettings
     {
+        public const string AppVersion = "1.2.0";
         private const string RunRegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string RunValueName = "AIQuotaHUD";
 
@@ -487,6 +568,15 @@ namespace AIQuotaHUD
         private bool _demoMode;
         private string _agyPath;
         private string _language;
+        private bool _enableAlerts;
+        private int _alertThresholdPercent;
+        private bool _clickThroughMode;
+        private bool _showSparklines;
+        private bool _enableMobileServer;
+        private int _mobileServerPort;
+        private bool _checkUpdates;
+        private bool _globalHotkeyEnabled;
+        private bool _showAntigravity3P;
 
         public AppSettings()
         {
@@ -504,6 +594,15 @@ namespace AIQuotaHUD
             _demoMode = false;
             _agyPath = string.Empty;
             _language = "en";
+            _enableAlerts = true;
+            _alertThresholdPercent = 20;
+            _clickThroughMode = false;
+            _showSparklines = true;
+            _enableMobileServer = false;
+            _mobileServerPort = 7890;
+            _checkUpdates = true;
+            _globalHotkeyEnabled = true;
+            _showAntigravity3P = true;
         }
 
         public string Corner
@@ -600,6 +699,70 @@ namespace AIQuotaHUD
             set { _language = string.IsNullOrEmpty(value) ? "en" : value; }
         }
 
+        public bool EnableAlerts
+        {
+            get { return _enableAlerts; }
+            set { _enableAlerts = value; }
+        }
+
+        public int AlertThresholdPercent
+        {
+            get { return _alertThresholdPercent; }
+            set
+            {
+                if (value < 5) _alertThresholdPercent = 5;
+                else if (value > 50) _alertThresholdPercent = 50;
+                else _alertThresholdPercent = value;
+            }
+        }
+
+        public bool ClickThroughMode
+        {
+            get { return _clickThroughMode; }
+            set { _clickThroughMode = value; }
+        }
+
+        public bool ShowSparklines
+        {
+            get { return _showSparklines; }
+            set { _showSparklines = value; }
+        }
+
+        public bool EnableMobileServer
+        {
+            get { return _enableMobileServer; }
+            set { _enableMobileServer = value; }
+        }
+
+        public int MobileServerPort
+        {
+            get { return _mobileServerPort; }
+            set
+            {
+                if (value < 1024) _mobileServerPort = 1024;
+                else if (value > 65535) _mobileServerPort = 65535;
+                else _mobileServerPort = value;
+            }
+        }
+
+        public bool CheckUpdates
+        {
+            get { return _checkUpdates; }
+            set { _checkUpdates = value; }
+        }
+
+        public bool GlobalHotkeyEnabled
+        {
+            get { return _globalHotkeyEnabled; }
+            set { _globalHotkeyEnabled = value; }
+        }
+
+        public bool ShowAntigravity3P
+        {
+            get { return _showAntigravity3P; }
+            set { _showAntigravity3P = value; }
+        }
+
         public static string GetAppDataDirectory()
         {
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -609,6 +772,16 @@ namespace AIQuotaHUD
         public static string GetSettingsPath()
         {
             return Path.Combine(GetAppDataDirectory(), "settings.json");
+        }
+
+        public static string GetHistoryPath()
+        {
+            return Path.Combine(GetAppDataDirectory(), "history.json");
+        }
+
+        public static string GetUpdateCachePath()
+        {
+            return Path.Combine(GetAppDataDirectory(), "update_cache.json");
         }
 
         public static string GetAgyCachePath()

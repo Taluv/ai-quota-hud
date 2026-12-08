@@ -469,6 +469,14 @@ namespace AIQuotaHUD
             string lower = (id ?? string.Empty).ToLowerInvariant();
             if (lower == "gemini-5h" || lower == "gemini-5-hour") return "Gemini 5h";
             if (lower == "gemini-weekly" || lower == "gemini-7d") return "Gemini Weekly";
+            if (lower == "3p-weekly" || lower == "3p_weekly" || lower == "3p-7d" || lower == "3p_7d" || lower == "third-party-weekly")
+            {
+                return "Claude/GPT Weekly";
+            }
+            if (lower == "3p-5h" || lower == "3p_5h" || lower == "3p-5-hour" || lower == "third-party-5h")
+            {
+                return "Claude/GPT 5h";
+            }
             if (lower == "claude-weekly" || lower == "claude-gpt-weekly" || lower == "claude-gpt") return "Claude / GPT";
             if (lower == "claude-5h") return "Claude / GPT 5h";
 

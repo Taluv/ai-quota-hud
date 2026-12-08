@@ -222,6 +222,168 @@ namespace AIQuotaHUD
             }
             catch (Exception ex) { failed++; lines.Add("FAIL: I18n localization: " + ex.Message); }
 
+            // 9. HistoryStore burn-rate ETA & weekly summary
+            try
+            {
+                string histPath = Path.Combine(Path.GetTempPath(), "ai_hud_hist_" + Guid.NewGuid().ToString("N") + ".json");
+                HistoryStore hs = new HistoryStore(histPath);
+                DateTime baseUtc = DateTime.UtcNow.AddMinutes(-30);
+                string key = HistoryStore.MakeBucketKey(ProviderId.Antigravity, "gemini-5h");
+                hs.RecordSample(key, 80, baseUtc);
+                hs.RecordSample(key, 50, baseUtc.AddMinutes(30));
+                TimeSpan? eta = hs.EstimateTimeToEmpty(key, baseUtc.AddMinutes(30));
+                WeeklySummary summary = hs.GetWeeklySummary(baseUtc.AddMinutes(30));
+                List<int> spark = hs.GetSparklinePoints(key, 10);
+                try { File.Delete(histPath); } catch { }
+
+                int consumed = 0;
+                summary.ConsumedByProvider.TryGetValue("Antigravity", out consumed);
+                bool ok = eta.HasValue && Math.Abs(eta.Value.TotalMinutes - 50.0) < 2.0 && consumed == 30 && spark.Count == 2;
+                if (ok) { passed++; lines.Add("PASS: HistoryStore burn-rate ETA & summary"); }
+                else { failed++; lines.Add("FAIL: HistoryStore burn-rate ETA & summary"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: HistoryStore: " + ex.Message); }
+
+            // 10. AlertEngine 2-way alerts (low + hysteresis + reset)
+            try
+            {
+                I18n.SetLanguage("en");
+                AlertEngine engine = new AlertEngine();
+                AppSettings s = new AppSettings { EnableAlerts = true, AlertThresholdPercent = 20 };
+
+                MultiQuotaSnapshot snap1 = new MultiQuotaSnapshot();
+                ProviderSnapshot agy1 = ProviderSnapshot.CreateDefault(ProviderId.Antigravity);
+                agy1.Buckets.Add(new QuotaBucket { Id = "gemini-5h", DisplayName = "Gemini 5h", RemainingFraction = 0.14 });
+                ProviderSnapshot cdx1 = ProviderSnapshot.CreateDefault(ProviderId.Codex);
+                cdx1.Buckets.Add(new QuotaBucket { Id = "primary", DisplayName = "Codex 5h", RemainingFraction = 0.90 });
+                snap1.Providers.Add(agy1);
+                snap1.Providers.Add(cdx1);
+
+                List<AlertNotification> a1 = engine.Evaluate(snap1, s);
+                // Re-eval at 12% must stay suppressed by hysteresis
+                agy1.Buckets[0].RemainingFraction = 0.12;
+                List<AlertNotification> a2 = engine.Evaluate(snap1, s);
+                // Jump to 100% triggers reset recovery alert
+                agy1.Buckets[0].RemainingFraction = 1.00;
+                List<AlertNotification> a3 = engine.Evaluate(snap1, s);
+
+                bool ok = a1.Count == 1 && !a1[0].IsReset && a1[0].Body.IndexOf("Codex") >= 0 &&
+                          a2.Count == 0 &&
+                          a3.Count == 1 && a3[0].IsReset;
+                if (ok) { passed++; lines.Add("PASS: AlertEngine 2-way low & reset"); }
+                else { failed++; lines.Add("FAIL: AlertEngine 2-way low & reset"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: AlertEngine: " + ex.Message); }
+
+            // 11. QrCode encoder finder & matrix sanity
+            try
+            {
+                bool[,] m = QrCode.Encode("http://192.168.1.42:7890/");
+                int sz = m.GetLength(0);
+                bool ok = sz >= 25 && m[0, 0] && m[3, 3] && m[6, 6] && !m[1, 1] && m[sz - 8, 8];
+                if (ok) { passed++; lines.Add("PASS: QrCode encoder"); }
+                else { failed++; lines.Add("FAIL: QrCode encoder"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: QrCode encoder: " + ex.Message); }
+
+            // 12. CompanionServer JSON serialization
+            try
+            {
+                CompanionServer srv = new CompanionServer();
+                srv.UpdateData(MultiQuotaSnapshot.CreateDemo(), null);
+                string json = srv.BuildQuotaJson();
+                bool ok = !string.IsNullOrEmpty(json) && json.IndexOf("Antigravity") >= 0 && json.IndexOf(AppSettings.AppVersion) >= 0;
+                if (ok) { passed++; lines.Add("PASS: CompanionServer payload JSON"); }
+                else { failed++; lines.Add("FAIL: CompanionServer payload JSON"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: CompanionServer payload JSON: " + ex.Message); }
+
+            // 13. UpdateChecker version comparison
+            try
+            {
+                bool ok = UpdateChecker.CompareVersions("1.2.0", "v1.3.0") > 0 &&
+                          UpdateChecker.CompareVersions("1.2.0", "v1.2.0") == 0 &&
+                          UpdateChecker.CompareVersions("1.2.0", "1.1.9") < 0;
+                if (ok) { passed++; lines.Add("PASS: UpdateChecker semver comparison"); }
+                else { failed++; lines.Add("FAIL: UpdateChecker semver comparison"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: UpdateChecker: " + ex.Message); }
+
+            // 14. AppSettings v1.2 fields round-trip
+            try
+            {
+                string tempFile = Path.Combine(Path.GetTempPath(), "ai_hud_v12_" + Guid.NewGuid().ToString("N") + ".json");
+                AppSettings s1 = new AppSettings();
+                s1.EnableAlerts = false;
+                s1.AlertThresholdPercent = 15;
+                s1.ClickThroughMode = true;
+                s1.ShowSparklines = false;
+                s1.EnableMobileServer = true;
+                s1.MobileServerPort = 8088;
+                s1.CheckUpdates = false;
+                s1.SaveTo(tempFile);
+
+                AppSettings s2 = AppSettings.LoadFrom(tempFile);
+                try { File.Delete(tempFile); } catch { }
+
+                bool ok = !s2.EnableAlerts &&
+                          s2.AlertThresholdPercent == 15 &&
+                          s2.ClickThroughMode &&
+                          !s2.ShowSparklines &&
+                          s2.EnableMobileServer &&
+                          s2.MobileServerPort == 8088 &&
+                          !s2.CheckUpdates;
+                if (ok) { passed++; lines.Add("PASS: AppSettings v1.2 fields round-trip"); }
+                else { failed++; lines.Add("FAIL: AppSettings v1.2 fields round-trip"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: AppSettings v1.2 fields: " + ex.Message); }
+
+            // 15. ProviderSnapshot.GetCompactBuckets returns [weekly, 5h] in order
+            try
+            {
+                ProviderSnapshot agyFiveFirst = ProviderSnapshot.CreateDefault(ProviderId.Antigravity);
+                agyFiveFirst.Buckets.Add(new QuotaBucket { Id = "gemini-5h", Window = "5h", RemainingFraction = 0.50 });
+                agyFiveFirst.Buckets.Add(new QuotaBucket { Id = "gemini-weekly", Window = "7d", RemainingFraction = 0.30 });
+                List<QuotaBucket> agyCompact = agyFiveFirst.GetCompactBuckets();
+
+                ProviderSnapshot cld = ProviderSnapshot.CreateDefault(ProviderId.Claude);
+                cld.Buckets.Add(new QuotaBucket { Id = "spend_limit", RemainingFraction = 0.90 });
+                cld.Buckets.Add(new QuotaBucket { Id = "five_hour", Window = "5h", RemainingFraction = 0.58 });
+                cld.Buckets.Add(new QuotaBucket { Id = "seven_day", Window = "7d", RemainingFraction = 0.71 });
+                List<QuotaBucket> cldCompact = cld.GetCompactBuckets();
+
+                bool ok = agyCompact.Count == 2 && agyCompact[0].Percent == 30 && agyCompact[1].Percent == 50 &&
+                          cldCompact.Count == 2 && cldCompact[0].Percent == 71 && cldCompact[1].Percent == 58;
+                if (ok) { passed++; lines.Add("PASS: GetCompactBuckets [weekly, 5h] order"); }
+                else { failed++; lines.Add("FAIL: GetCompactBuckets [weekly, 5h] order"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: GetCompactBuckets: " + ex.Message); }
+
+            // 16. Antigravity 3P friendly labels & compact bucket preference
+            try
+            {
+                I18n.SetLanguage("en");
+                ProviderSnapshot parsed3p = AntigravityParser.Parse(
+                    @"{""quota"":{""3p-weekly"":{""remaining_fraction"":0.40,""window"":""7d""},""3p-5h"":{""remaining_fraction"":0.25,""window"":""5h""},""gemini-weekly"":{""remaining_fraction"":0.70,""window"":""7d""},""gemini-5h"":{""remaining_fraction"":0.85,""window"":""5h""}}}",
+                    "agy");
+                string enW = I18n.LocalizeBucketLabel(parsed3p.Buckets[0]);
+                string en5 = I18n.LocalizeBucketLabel(parsed3p.Buckets[1]);
+                I18n.SetLanguage("vi");
+                string viW = I18n.LocalizeBucketLabel(parsed3p.Buckets[0]);
+                I18n.SetLanguage("en");
+
+                List<QuotaBucket> compact = parsed3p.GetCompactBuckets();
+                bool ok = enW == "Claude/GPT Weekly" &&
+                          en5 == "Claude/GPT 5h" &&
+                          viW == "Claude/GPT Tuần" &&
+                          compact.Count == 2 &&
+                          compact[0].Id == "gemini-weekly" &&
+                          compact[1].Id == "gemini-5h";
+                if (ok) { passed++; lines.Add("PASS: Antigravity 3P labels & compact preference"); }
+                else { failed++; lines.Add("FAIL: Antigravity 3P labels & compact preference"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: Antigravity 3P labels: " + ex.Message); }
+
             lines.Add(string.Format("SUMMARY: passed={0}, failed={1}", passed, failed));
             WriteReportSafe(reportPath, lines);
             return failed == 0 ? 0 : 1;
@@ -287,18 +449,29 @@ namespace AIQuotaHUD
                         double compactW = hud.ActualWidth;
                         double compactH = hud.ActualHeight;
 
+                        hud.SetCompactMode(false);
+                        hud.ToggleStatsView();
+                        bool statsOpened = hud.IsStatsViewOpen;
+                        hud.ToggleStatsView();
+
+                        hud.SetClickThrough(true);
+                        bool ghostOn = settings.ClickThroughMode;
+                        hud.SetClickThrough(false);
+                        bool ghostOff = !settings.ClickThroughMode;
+
                         bool sizeOk = expandedW > 0 && expandedH > 0 && claudeH > 0 && codexH > 0 && compactW > 0 && compactH > 0;
                         bool snapOk = leftLeft < rightLeft;
                         bool demoToggleOk = demoBtnWasVisible && !demoBtnAfterExit;
                         bool compactOk = compactH < expandedH;
+                        bool extrasOk = statsOpened && !hud.IsStatsViewOpen && ghostOn && ghostOff;
 
                         lines.Add(string.Format("Expanded(All): {0:F1}x{1:F1}, ClaudeH={2:F1}, CodexH={3:F1}", expandedW, expandedH, claudeH, codexH));
                         lines.Add(string.Format("Compact: {0:F1}x{1:F1}", compactW, compactH));
                         lines.Add(string.Format("TopRight.Left={0:F1}, TopLeft.Left={1:F1}", rightLeft, leftLeft));
                         lines.Add(string.Format("DemoExitVisible: before={0}, after={1}", demoBtnWasVisible, demoBtnAfterExit));
-                        lines.Add(sizeOk && snapOk && demoToggleOk && compactOk ? "PASS: WPF multi-provider smoke test" : "FAIL: WPF smoke test assertions");
+                        lines.Add(sizeOk && snapOk && demoToggleOk && compactOk && extrasOk ? "PASS: WPF multi-provider smoke test" : "FAIL: WPF smoke test assertions");
 
-                        exitCode = (sizeOk && snapOk && demoToggleOk && compactOk) ? 0 : 1;
+                        exitCode = (sizeOk && snapOk && demoToggleOk && compactOk && extrasOk) ? 0 : 1;
                     }
                     catch (Exception ex)
                     {
@@ -339,6 +512,18 @@ namespace AIQuotaHUD
                 string tabsPath = Path.Combine(outputDir, "demo-tabs.png");
                 string statesPath = Path.Combine(outputDir, "demo-states.png");
                 string desktopPath = Path.Combine(outputDir, "demo-desktop.png");
+                string mobileQrPath = Path.Combine(outputDir, "demo-mobile-qr.png");
+                string alertsStatsPath = Path.Combine(outputDir, "demo-alerts-stats.png");
+
+                string tempHistPath = Path.Combine(Path.GetTempPath(), "ai_hud_demo_hist_" + Guid.NewGuid().ToString("N") + ".json");
+                HistoryStore demoHistory = new HistoryStore(tempHistPath);
+                DateTime histBase = DateTime.UtcNow.AddHours(-3);
+                demoHistory.RecordSample(HistoryStore.MakeBucketKey(ProviderId.Antigravity, "gemini-5h"), 96, histBase);
+                demoHistory.RecordSample(HistoryStore.MakeBucketKey(ProviderId.Antigravity, "gemini-5h"), 84, histBase.AddHours(2));
+                demoHistory.RecordSample(HistoryStore.MakeBucketKey(ProviderId.Claude, "five_hour"), 82, histBase);
+                demoHistory.RecordSample(HistoryStore.MakeBucketKey(ProviderId.Claude, "five_hour"), 58, histBase.AddHours(2));
+                demoHistory.RecordSample(HistoryStore.MakeBucketKey(ProviderId.Codex, "primary"), 90, histBase);
+                demoHistory.RecordSample(HistoryStore.MakeBucketKey(ProviderId.Codex, "primary"), 74, histBase.AddHours(2));
 
                 Application app = new Application();
                 app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -348,9 +533,11 @@ namespace AIQuotaHUD
                 settings.Corner = "TopLeft";
                 settings.CompactMode = false;
                 settings.ActiveTab = "All";
+                settings.ShowSparklines = true;
                 settings.Opacity = 1.0;
 
                 HudWindow hud = new HudWindow(settings);
+                hud.AttachServices(demoHistory, null);
                 hud.UpdateSnapshot(MultiQuotaSnapshot.CreateDemo());
 
                 DispatcherTimer safetyTimer = new DispatcherTimer();
@@ -371,6 +558,7 @@ namespace AIQuotaHUD
                 Drawing.Bitmap alertsBmp = null;
                 Drawing.Bitmap setupBmp = null;
                 Drawing.Bitmap compactLiveBmp = null;
+                Drawing.Bitmap statsBmp = null;
 
                 hud.Loaded += delegate
                 {
@@ -427,9 +615,16 @@ namespace AIQuotaHUD
                             else if (step == 6)
                             {
                                 setupBmp = CaptureElementToBitmap(elem);
+                                hud.ToggleStatsView();
+                                step = 7;
+                            }
+                            else if (step == 7)
+                            {
+                                statsBmp = CaptureElementToBitmap(elem);
+                                hud.ToggleStatsView();
                                 hud.SetCompactMode(true);
                                 hud.UpdateSnapshot(CreateLiveSampleSnapshot());
-                                step = 7;
+                                step = 8;
                             }
                             else
                             {
@@ -440,16 +635,21 @@ namespace AIQuotaHUD
                                 ComposeTabsBanner(agyTabBmp, claudeTabBmp, codexTabBmp, tabsPath);
                                 ComposeStatesBanner(alertsBmp, setupBmp, statesPath);
                                 ComposeDesktopMockup(compactLiveBmp, desktopPath);
+                                ComposeMobileQrBanner(mobileQrPath);
+                                ComposeAlertsStatsBanner(statsBmp, alertsStatsPath);
 
                                 bool allOk = File.Exists(previewPath) &&
                                              File.Exists(tabsPath) &&
                                              File.Exists(statesPath) &&
-                                             File.Exists(desktopPath);
+                                             File.Exists(desktopPath) &&
+                                             File.Exists(mobileQrPath) &&
+                                             File.Exists(alertsStatsPath);
                                 exitCode = allOk ? 0 : 1;
 
                                 DisposeBitmaps(
                                     expandedDemoBmp, compactDemoBmp, agyTabBmp, claudeTabBmp,
-                                    codexTabBmp, alertsBmp, setupBmp, compactLiveBmp);
+                                    codexTabBmp, alertsBmp, setupBmp, compactLiveBmp, statsBmp);
+                                try { File.Delete(tempHistPath); } catch { }
                                 safetyTimer.Stop();
                                 hud.Close();
                                 app.Shutdown();
@@ -460,7 +660,8 @@ namespace AIQuotaHUD
                             stepTimer.Stop();
                             DisposeBitmaps(
                                 expandedDemoBmp, compactDemoBmp, agyTabBmp, claudeTabBmp,
-                                codexTabBmp, alertsBmp, setupBmp, compactLiveBmp);
+                                codexTabBmp, alertsBmp, setupBmp, compactLiveBmp, statsBmp);
+                            try { File.Delete(tempHistPath); } catch { }
                             safetyTimer.Stop();
                             try { hud.Close(); } catch { }
                             app.Shutdown();
@@ -855,12 +1056,18 @@ namespace AIQuotaHUD
                     g.DrawImage(expandedBmp, new Drawing.Rectangle(44, 102, (int)Math.Round(targetW), (int)Math.Round(targetH)));
                 }
 
-                // Draw Compact Pill (~1.25x logical size)
+                // Draw Compact Pill (Weekly + 5h per provider, fit inside right column)
                 if (compactBmp != null)
                 {
-                    int cw = (int)Math.Round(compactBmp.Width / 1.6);
-                    int ch = (int)Math.Round(compactBmp.Height / 1.6);
-                    g.DrawImage(compactBmp, new Drawing.Rectangle(404, 104, cw, ch));
+                    double cw = compactBmp.Width / 1.65;
+                    double ch = compactBmp.Height / 1.65;
+                    if (cw > 592.0)
+                    {
+                        double ratio = 592.0 / cw;
+                        cw *= ratio;
+                        ch *= ratio;
+                    }
+                    g.DrawImage(compactBmp, new Drawing.Rectangle(404, 104, (int)Math.Round(cw), (int)Math.Round(ch)));
                 }
 
                 // Feature summary card on right
@@ -880,15 +1087,15 @@ namespace AIQuotaHUD
                 using (Drawing.SolidBrush textBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(203, 213, 225)))
                 using (Drawing.SolidBrush mutedBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(148, 163, 184)))
                 {
-                    g.DrawString("Always-on-top Corner Overlay for Windows", cardTitleFont, whiteBrush, 428f, 200f);
+                    g.DrawString("Always-on-top Corner Overlay for Dev Workspaces", cardTitleFont, whiteBrush, 428f, 200f);
 
                     string[] bullets = new string[]
                     {
-                        "3 AI Providers in 1 HUD — Antigravity, Claude Code & Codex CLI",
-                        "Snap Left / Right (⇄) & Top / Bottom (⇕), or drag anywhere",
-                        "Double-click header to collapse into a tiny Compact Pill",
-                        "1-click Claude statusLine setup & Demo preview mode",
-                        "Color-coded System Tray badge & optional Windows startup"
+                        "Compact Pill shows both Weekly & 5h quotas for AGY, Claude & Codex",
+                        "Smart 2-way alerts (low < 20% switch hint + reset recovery) & Burn-Rate ETA",
+                        "Global hotkeys Ctrl+Shift+Q (toggle) & Ctrl+Shift+G (click-through Ghost)",
+                        "Mobile Companion HUD via LAN QR + inline sparklines & 7-day local stats",
+                        "7 languages, 1-line installers & quiet GitHub Release update checker"
                     };
                     Drawing.Color[] dotColors = new Drawing.Color[]
                     {
@@ -915,6 +1122,263 @@ namespace AIQuotaHUD
 
                 canvas.Save(outPath, Drawing.Imaging.ImageFormat.Png);
             }
+        }
+
+        private static void ComposeMobileQrBanner(string outPath)
+        {
+            const int width = 1040;
+            const int height = 540;
+
+            using (Drawing.Bitmap canvas = new Drawing.Bitmap(width, height, Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (Drawing.Graphics g = Drawing.Graphics.FromImage(canvas))
+            {
+                g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.InterpolationMode = Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.TextRenderingHint = Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+                using (Drawing.Drawing2D.LinearGradientBrush bgBrush = new Drawing.Drawing2D.LinearGradientBrush(
+                    new Drawing.Rectangle(0, 0, width, height),
+                    Drawing.Color.FromArgb(11, 17, 32),
+                    Drawing.Color.FromArgb(21, 30, 50),
+                    45f))
+                {
+                    g.FillRectangle(bgBrush, 0, 0, width, height);
+                }
+
+                using (Drawing.Font headFont = new Drawing.Font("Segoe UI", 16f, Drawing.FontStyle.Bold))
+                using (Drawing.Font subFont = new Drawing.Font("Segoe UI", 10.5f, Drawing.FontStyle.Regular))
+                using (Drawing.Font titleFont = new Drawing.Font("Segoe UI", 12.5f, Drawing.FontStyle.Bold))
+                using (Drawing.Font bodyFont = new Drawing.Font("Segoe UI", 10f, Drawing.FontStyle.Regular))
+                using (Drawing.Font monoFont = new Drawing.Font("Consolas", 10.5f, Drawing.FontStyle.Bold))
+                using (Drawing.SolidBrush whiteBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(248, 250, 252)))
+                using (Drawing.SolidBrush mutedBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(148, 163, 184)))
+                using (Drawing.SolidBrush cyanBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(125, 211, 252)))
+                using (Drawing.SolidBrush greenBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(52, 211, 153)))
+                using (Drawing.SolidBrush amberBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(251, 191, 36)))
+                {
+                    g.DrawString("Mobile Companion HUD (LAN QR)", headFont, whiteBrush, 44f, 20f);
+                    g.DrawString("Scan with iPhone, Android or iPad on the same Wi-Fi — no app install needed", subFont, mutedBrush, 44f, 52f);
+
+                    // Left: Desktop QR Modal
+                    Drawing.Rectangle qrModalRect = new Drawing.Rectangle(44, 92, 396, 412);
+                    using (Drawing.Drawing2D.GraphicsPath p = CreateRoundedRect(qrModalRect, 14))
+                    using (Drawing.SolidBrush f = new Drawing.SolidBrush(Drawing.Color.FromArgb(235, 15, 23, 42)))
+                    using (Drawing.Pen b = new Drawing.Pen(Drawing.Color.FromArgb(65, 56, 189, 248), 1.2f))
+                    {
+                        g.FillPath(f, p);
+                        g.DrawPath(b, p);
+                    }
+
+                    g.DrawString("Desktop QR Modal", titleFont, whiteBrush, 70f, 114f);
+                    g.DrawString("LAN HTTP server runs locally without Admin rights", bodyFont, mutedBrush, 70f, 140f);
+
+                    // Real QR code rendered cleanly in white box
+                    string demoUrl = "http://192.168.1.42:7890/";
+                    Drawing.Rectangle qrBox = new Drawing.Rectangle(146, 174, 192, 192);
+                    using (Drawing.Drawing2D.GraphicsPath qp = CreateRoundedRect(qrBox, 10))
+                    using (Drawing.SolidBrush wf = new Drawing.SolidBrush(Drawing.Color.White))
+                    {
+                        g.FillPath(wf, qp);
+                    }
+                    bool[,] qr = QrCode.Encode(demoUrl);
+                    int n = qr.GetLength(0);
+                    float cell = 168f / n;
+                    float ox = 158f;
+                    float oy = 186f;
+                    using (Drawing.SolidBrush blackBrush = new Drawing.SolidBrush(Drawing.Color.Black))
+                    {
+                        for (int r = 0; r < n; r++)
+                        {
+                            for (int c = 0; c < n; c++)
+                            {
+                                if (qr[r, c])
+                                {
+                                    g.FillRectangle(blackBrush, ox + c * cell, oy + r * cell, cell + 0.35f, cell + 0.35f);
+                                }
+                            }
+                        }
+                    }
+
+                    Drawing.Rectangle urlPill = new Drawing.Rectangle(76, 384, 332, 34);
+                    using (Drawing.Drawing2D.GraphicsPath up = CreateRoundedRect(urlPill, 8))
+                    using (Drawing.SolidBrush ub = new Drawing.SolidBrush(Drawing.Color.FromArgb(30, 41, 59)))
+                    using (Drawing.Pen upen = new Drawing.Pen(Drawing.Color.FromArgb(51, 65, 85), 1f))
+                    {
+                        g.FillPath(ub, up);
+                        g.DrawPath(upen, up);
+                    }
+                    g.DrawString(demoUrl, monoFont, cyanBrush, 128f, 392f);
+
+                    g.DrawString("Copy URL   ·   LAN Server: Running   ·   Add to Home Screen", bodyFont, greenBrush, 68f, 444f);
+
+                    // Right: Phone / Tablet PWA Mockup
+                    Drawing.Rectangle phoneRect = new Drawing.Rectangle(488, 92, 508, 412);
+                    using (Drawing.Drawing2D.GraphicsPath pp = CreateRoundedRect(phoneRect, 20))
+                    using (Drawing.SolidBrush pf = new Drawing.SolidBrush(Drawing.Color.FromArgb(245, 7, 11, 18)))
+                    using (Drawing.Pen pb = new Drawing.Pen(Drawing.Color.FromArgb(80, 255, 255, 255), 1.5f))
+                    {
+                        g.FillPath(pf, pp);
+                        g.DrawPath(pb, pp);
+                    }
+
+                    g.DrawString("● AI Quota HUD (Mobile Web)", titleFont, whiteBrush, 514f, 116f);
+                    Drawing.Rectangle wakePill = new Drawing.Rectangle(874, 114, 96, 26);
+                    using (Drawing.Drawing2D.GraphicsPath wp = CreateRoundedRect(wakePill, 13))
+                    using (Drawing.SolidBrush wf2 = new Drawing.SolidBrush(Drawing.Color.FromArgb(38, 52, 211, 153)))
+                    using (Drawing.Pen wpen = new Drawing.Pen(Drawing.Color.FromArgb(52, 211, 153), 1f))
+                    {
+                        g.FillPath(wf2, wp);
+                        g.DrawPath(wpen, wp);
+                    }
+                    g.DrawString("Awake ON", bodyFont, greenBrush, 888f, 118f);
+
+                    DrawMobileCardMock(g, 514, 158, 456, 102, "Antigravity", "Gemini Weekly 62%  ·  Gemini 5h 84%", 0.84f, "Reset in 3h 40m · ~1h 20m left", Drawing.Color.FromArgb(56, 189, 248), greenBrush);
+                    DrawMobileCardMock(g, 514, 272, 456, 102, "Claude Code", "Claude Weekly 71%  ·  Claude 5h 58%", 0.58f, "Reset in 2h 15m · ~48m left", Drawing.Color.FromArgb(245, 158, 11), amberBrush);
+                    DrawMobileCardMock(g, 514, 386, 456, 102, "Codex CLI", "Codex Weekly 88%  ·  Codex 5h 74%", 0.74f, "Reset in 4h 5m · Auto-synced", Drawing.Color.FromArgb(16, 185, 129), greenBrush);
+                }
+
+                canvas.Save(outPath, Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
+        private static void DrawMobileCardMock(
+            Drawing.Graphics g,
+            int x,
+            int y,
+            int w,
+            int h,
+            string title,
+            string metrics,
+            float frac,
+            string subtext,
+            Drawing.Color accent,
+            Drawing.Brush pctBrush)
+        {
+            Drawing.Rectangle rect = new Drawing.Rectangle(x, y, w, h);
+            using (Drawing.Drawing2D.GraphicsPath p = CreateRoundedRect(rect, 12))
+            using (Drawing.SolidBrush f = new Drawing.SolidBrush(Drawing.Color.FromArgb(225, 17, 22, 34)))
+            using (Drawing.Pen b = new Drawing.Pen(Drawing.Color.FromArgb(36, 255, 255, 255), 1f))
+            {
+                g.FillPath(f, p);
+                g.DrawPath(b, p);
+            }
+
+            using (Drawing.SolidBrush dot = new Drawing.SolidBrush(accent))
+            using (Drawing.Font tFont = new Drawing.Font("Segoe UI", 11f, Drawing.FontStyle.Bold))
+            using (Drawing.Font sFont = new Drawing.Font("Segoe UI", 9.5f, Drawing.FontStyle.Regular))
+            using (Drawing.SolidBrush white = new Drawing.SolidBrush(Drawing.Color.FromArgb(248, 250, 252)))
+            using (Drawing.SolidBrush muted = new Drawing.SolidBrush(Drawing.Color.FromArgb(148, 163, 184)))
+            {
+                g.FillEllipse(dot, x + 14f, y + 17f, 8f, 8f);
+                g.DrawString(title, tFont, white, x + 28f, y + 12f);
+                g.DrawString(metrics, sFont, pctBrush, x + 16f, y + 38f);
+
+                // Bar track + fill
+                using (Drawing.SolidBrush trackBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(30, 255, 255, 255)))
+                {
+                    g.FillRectangle(trackBrush, x + 16, y + 62, w - 32, 6);
+                }
+                g.FillRectangle(pctBrush, x + 16, y + 62, (int)((w - 32) * frac), 6);
+
+                g.DrawString(subtext, sFont, muted, x + 16f, y + 74f);
+            }
+        }
+
+        private static void ComposeAlertsStatsBanner(Drawing.Bitmap statsBmp, string outPath)
+        {
+            const int width = 1040;
+            const int height = 540;
+
+            using (Drawing.Bitmap canvas = new Drawing.Bitmap(width, height, Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (Drawing.Graphics g = Drawing.Graphics.FromImage(canvas))
+            {
+                g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.InterpolationMode = Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.TextRenderingHint = Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+                using (Drawing.Drawing2D.LinearGradientBrush bgBrush = new Drawing.Drawing2D.LinearGradientBrush(
+                    new Drawing.Rectangle(0, 0, width, height),
+                    Drawing.Color.FromArgb(11, 17, 32),
+                    Drawing.Color.FromArgb(21, 30, 50),
+                    45f))
+                {
+                    g.FillRectangle(bgBrush, 0, 0, width, height);
+                }
+
+                using (Drawing.Font headFont = new Drawing.Font("Segoe UI", 16f, Drawing.FontStyle.Bold))
+                using (Drawing.Font capFont = new Drawing.Font("Segoe UI", 10.5f, Drawing.FontStyle.Bold))
+                using (Drawing.Font tFont = new Drawing.Font("Segoe UI", 11.5f, Drawing.FontStyle.Bold))
+                using (Drawing.Font bFont = new Drawing.Font("Segoe UI", 10f, Drawing.FontStyle.Regular))
+                using (Drawing.SolidBrush white = new Drawing.SolidBrush(Drawing.Color.FromArgb(248, 250, 252)))
+                using (Drawing.SolidBrush cyan = new Drawing.SolidBrush(Drawing.Color.FromArgb(125, 211, 252)))
+                using (Drawing.SolidBrush muted = new Drawing.SolidBrush(Drawing.Color.FromArgb(203, 213, 225)))
+                using (Drawing.SolidBrush amber = new Drawing.SolidBrush(Drawing.Color.FromArgb(251, 191, 36)))
+                using (Drawing.SolidBrush green = new Drawing.SolidBrush(Drawing.Color.FromArgb(52, 211, 153)))
+                {
+                    g.DrawString("Smart 2-Way Alerts, Ghost Mode & 7-Day Local Stats", headFont, white, 44f, 20f);
+                    g.DrawString("OS Tray Alerts & Hotkeys", capFont, cyan, 44f, 58f);
+                    g.DrawString("7-Day Usage Stats View (Real WPF Capture)", capFont, cyan, 608f, 58f);
+
+                    // Alert Toast 1: Low Quota + Switch suggestion
+                    DrawToastCard(g, 44, 90, 520, 96, Drawing.Color.FromArgb(245, 158, 11),
+                        "⚠  Gemini 5h low quota (14%)",
+                        "Gemini 5h is down to 14% (~12m left). Switch to Codex (88% left).",
+                        tFont, bFont, amber, muted);
+
+                    // Alert Toast 2: Reset Recovery
+                    DrawToastCard(g, 44, 204, 520, 96, Drawing.Color.FromArgb(52, 211, 153),
+                        "✓  Antigravity quota reset!",
+                        "Gemini 5h recovered to 100% — ready to resume heavy coding.",
+                        tFont, bFont, green, muted);
+
+                    // Card 3: Ghost Mode + Global Hotkeys
+                    Drawing.Rectangle hotkeyRect = new Drawing.Rectangle(44, 318, 520, 184);
+                    using (Drawing.Drawing2D.GraphicsPath hp = CreateRoundedRect(hotkeyRect, 12))
+                    using (Drawing.SolidBrush hf = new Drawing.SolidBrush(Drawing.Color.FromArgb(210, 17, 24, 39)))
+                    using (Drawing.Pen hb = new Drawing.Pen(Drawing.Color.FromArgb(70, 56, 189, 248), 1.2f))
+                    {
+                        g.FillPath(hf, hp);
+                        g.DrawPath(hb, hp);
+                    }
+                    g.DrawString("Global Hotkeys & Ghost Mode", tFont, white, 66f, 338f);
+                    g.DrawString("Ctrl + Shift + Q   —   Show / Hide HUD instantly while screen sharing", bFont, muted, 66f, 374f);
+                    g.DrawString("Ctrl + Shift + G   —   Click-through Ghost Mode (42% translucent)", bFont, cyan, 66f, 408f);
+                    g.DrawString("Run at Login       —   Windows Registry · macOS LaunchAgent · Linux autostart", bFont, green, 66f, 442f);
+
+                    if (statsBmp != null)
+                    {
+                        DrawScaledFit(g, statsBmp, 608, 90, 380, 412);
+                    }
+                }
+
+                canvas.Save(outPath, Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
+        private static void DrawToastCard(
+            Drawing.Graphics g,
+            int x,
+            int y,
+            int w,
+            int h,
+            Drawing.Color accent,
+            string title,
+            string body,
+            Drawing.Font tFont,
+            Drawing.Font bFont,
+            Drawing.Brush titleBrush,
+            Drawing.Brush bodyBrush)
+        {
+            Drawing.Rectangle rect = new Drawing.Rectangle(x, y, w, h);
+            using (Drawing.Drawing2D.GraphicsPath p = CreateRoundedRect(rect, 12))
+            using (Drawing.SolidBrush f = new Drawing.SolidBrush(Drawing.Color.FromArgb(225, 17, 22, 34)))
+            using (Drawing.Pen b = new Drawing.Pen(Drawing.Color.FromArgb(140, accent), 1.3f))
+            {
+                g.FillPath(f, p);
+                g.DrawPath(b, p);
+            }
+            g.DrawString(title, tFont, titleBrush, x + 18f, y + 16f);
+            g.DrawString(body, bFont, bodyBrush, x + 18f, y + 48f);
         }
 
         private static Drawing.Drawing2D.GraphicsPath CreateRoundedRect(Drawing.Rectangle rect, int radius)
@@ -963,10 +1427,20 @@ namespace AIQuotaHUD
         private bool _isFetching;
         private bool _userHiddenManually;
 
+        private HistoryStore _history;
+        private AlertEngine _alerts;
+        private CompanionServer _companion;
+        private UpdateCheckResult _updateInfo;
+
         private Forms.ToolStripMenuItem _trayCompactItem;
         private Forms.ToolStripMenuItem _trayOnlyAiItem;
         private Forms.ToolStripMenuItem _trayDemoItem;
         private Forms.ToolStripMenuItem _trayStartupItem;
+        private Forms.ToolStripMenuItem _trayAlertsItem;
+        private Forms.ToolStripMenuItem _trayGhostItem;
+        private Forms.ToolStripMenuItem _traySparkItem;
+        private Forms.ToolStripMenuItem _trayStatsItem;
+        private Forms.ToolStripMenuItem _trayUpdateItem;
         private string _lastMenuLanguage;
 
         public void RunApp()
@@ -975,13 +1449,26 @@ namespace AIQuotaHUD
             I18n.SetLanguage(_settings.Language);
             _lastMenuLanguage = I18n.CurrentLanguage;
 
+            _history = new HistoryStore(AppSettings.GetHistoryPath());
+            _alerts = new AlertEngine();
+            _companion = new CompanionServer();
+
             _wpfApp = new Application();
             _wpfApp.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
             _hud = new HudWindow(_settings);
+            _hud.AttachServices(_history, _companion);
             _hud.RefreshRequested += delegate { TriggerRefreshAsync(); };
             _hud.SettingsChanged += delegate { OnSettingsChanged(); };
             _hud.ExitRequested += delegate { ShutdownAll(); };
+            _hud.ToggleVisibilityRequested += delegate { ToggleHudVisibility(); };
+            _hud.MobileServerToggleRequested += delegate { SyncMobileServerState(); };
+            _hud.CheckUpdateRequested += delegate { TriggerUpdateCheck(true); };
+
+            if (_settings.EnableMobileServer)
+            {
+                _companion.Start(_settings.MobileServerPort);
+            }
 
             SetupTrayIcon();
             UpdateTrayIconBadge(null);
@@ -1004,6 +1491,10 @@ namespace AIQuotaHUD
             _uiTickTimer.Start();
 
             TriggerRefreshAsync();
+            if (_settings.CheckUpdates)
+            {
+                TriggerUpdateCheck(false);
+            }
             _wpfApp.Run();
         }
 
@@ -1093,6 +1584,62 @@ namespace AIQuotaHUD
 
             menu.Items.Add(new Forms.ToolStripSeparator());
 
+            _trayAlertsItem = new Forms.ToolStripMenuItem(I18n.T("menu_alerts"));
+            _trayAlertsItem.Click += delegate
+            {
+                _settings.EnableAlerts = !_settings.EnableAlerts;
+                _settings.Save();
+                SyncTrayMenuChecks();
+            };
+            menu.Items.Add(_trayAlertsItem);
+
+            _traySparkItem = new Forms.ToolStripMenuItem(I18n.T("menu_sparklines"));
+            _traySparkItem.Click += delegate
+            {
+                _settings.ShowSparklines = !_settings.ShowSparklines;
+                _settings.Save();
+                _hud.ApplyLanguage();
+                SyncTrayMenuChecks();
+            };
+            menu.Items.Add(_traySparkItem);
+
+            _trayStatsItem = new Forms.ToolStripMenuItem(I18n.T("menu_history_stats"));
+            _trayStatsItem.Click += delegate
+            {
+                _userHiddenManually = false;
+                if (!_hud.IsVisible) _hud.Show();
+                _hud.ToggleStatsView();
+                SyncTrayMenuChecks();
+            };
+            menu.Items.Add(_trayStatsItem);
+
+            _trayGhostItem = new Forms.ToolStripMenuItem(I18n.T("menu_ghost_mode"));
+            _trayGhostItem.Click += delegate { _hud.ToggleClickThrough(); };
+            menu.Items.Add(_trayGhostItem);
+
+            Forms.ToolStripMenuItem mobileItem = new Forms.ToolStripMenuItem(I18n.T("menu_mobile_hud"));
+            mobileItem.Click += delegate { _hud.ShowMobileQrDialog(); };
+            menu.Items.Add(mobileItem);
+
+            _trayUpdateItem = new Forms.ToolStripMenuItem(
+                (_updateInfo != null && _updateInfo.UpdateAvailable)
+                    ? I18n.Tf("menu_update_available", _updateInfo.LatestVersion)
+                    : I18n.T("menu_check_updates"));
+            _trayUpdateItem.Click += delegate
+            {
+                if (_updateInfo != null && _updateInfo.UpdateAvailable)
+                {
+                    _hud.OpenUpdatePage();
+                }
+                else
+                {
+                    TriggerUpdateCheck(true);
+                }
+            };
+            menu.Items.Add(_trayUpdateItem);
+
+            menu.Items.Add(new Forms.ToolStripSeparator());
+
             Forms.ToolStripMenuItem exitItem = new Forms.ToolStripMenuItem(I18n.T("menu_exit"));
             exitItem.Click += delegate { ShutdownAll(); };
             menu.Items.Add(exitItem);
@@ -1125,6 +1672,55 @@ namespace AIQuotaHUD
             if (_trayOnlyAiItem != null) _trayOnlyAiItem.Checked = _settings.OnlyShowWhenAiAppRunning;
             if (_trayDemoItem != null) _trayDemoItem.Checked = _settings.DemoMode;
             if (_trayStartupItem != null) _trayStartupItem.Checked = AppSettings.IsStartupEnabled();
+            if (_trayAlertsItem != null) _trayAlertsItem.Checked = _settings.EnableAlerts;
+            if (_trayGhostItem != null) _trayGhostItem.Checked = _settings.ClickThroughMode;
+            if (_traySparkItem != null) _traySparkItem.Checked = _settings.ShowSparklines;
+            if (_trayStatsItem != null && _hud != null) _trayStatsItem.Checked = _hud.IsStatsViewOpen;
+        }
+
+        private void SyncMobileServerState()
+        {
+            if (_companion == null) return;
+            if (_settings.EnableMobileServer)
+            {
+                if (!_companion.IsRunning)
+                {
+                    _companion.Start(_settings.MobileServerPort);
+                }
+            }
+            else
+            {
+                _companion.Stop();
+            }
+        }
+
+        private void TriggerUpdateCheck(bool manual)
+        {
+            UpdateChecker.CheckLatestReleaseAsync(AppSettings.AppVersion, manual, delegate(UpdateCheckResult res)
+            {
+                if (_wpfApp != null && _wpfApp.Dispatcher != null)
+                {
+                    _wpfApp.Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        _updateInfo = res;
+                        if (_hud != null)
+                        {
+                            _hud.SetUpdateAvailable(res);
+                        }
+                        if (_trayUpdateItem != null && res != null && res.UpdateAvailable)
+                        {
+                            _trayUpdateItem.Text = I18n.Tf("menu_update_available", res.LatestVersion);
+                        }
+                        if (manual && _trayIcon != null && res != null)
+                        {
+                            string title = res.UpdateAvailable
+                                ? I18n.Tf("menu_update_available", res.LatestVersion)
+                                : I18n.Tf("update_none", AppSettings.AppVersion);
+                            _trayIcon.ShowBalloonTip(4000, "AI Quota HUD", title, Forms.ToolTipIcon.Info);
+                        }
+                    }));
+                }
+            });
         }
 
         private void OnSettingsChanged()
@@ -1205,6 +1801,27 @@ namespace AIQuotaHUD
                     _wpfApp.Dispatcher.BeginInvoke(new Action(delegate
                     {
                         _isFetching = false;
+                        if (_history != null)
+                        {
+                            _history.RecordSnapshot(snap);
+                        }
+                        if (_companion != null)
+                        {
+                            _companion.UpdateData(snap, _history);
+                        }
+                        if (_alerts != null && _trayIcon != null)
+                        {
+                            List<AlertNotification> notifications = _alerts.Evaluate(snap, _settings);
+                            for (int i = 0; i < notifications.Count; i++)
+                            {
+                                AlertNotification alert = notifications[i];
+                                _trayIcon.ShowBalloonTip(
+                                    5000,
+                                    alert.Title,
+                                    alert.Body,
+                                    alert.IsReset ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
+                            }
+                        }
                         _hud.UpdateSnapshot(snap);
                         UpdateTrayIconBadge(snap);
                     }));
@@ -1311,6 +1928,7 @@ namespace AIQuotaHUD
         {
             if (_pollTimer != null) _pollTimer.Stop();
             if (_uiTickTimer != null) _uiTickTimer.Stop();
+            if (_companion != null) _companion.Stop();
 
             if (_trayIcon != null)
             {

@@ -137,6 +137,10 @@ def _prettify_agy_label(bucket_id: str) -> str:
         return "Gemini 5h"
     if low in ("gemini-weekly", "gemini-7d"):
         return "Gemini Weekly"
+    if low in ("3p-weekly", "3p_weekly", "3p-7d", "3p_7d", "third-party-weekly"):
+        return "Claude/GPT Weekly"
+    if low in ("3p-5h", "3p_5h", "3p-5-hour", "third-party-5h"):
+        return "Claude/GPT 5h"
     if low in ("claude-weekly", "claude-gpt-weekly", "claude-gpt"):
         return "Claude / GPT"
     if low == "claude-5h":

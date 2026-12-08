@@ -13,3 +13,4 @@ crossplatform/build/
 crossplatform/dist/
 *.spec
 release-assets/
+promo-video/

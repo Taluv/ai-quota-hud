@@ -4,7 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 CROSSPLATFORM_ROOT = Path(__file__).resolve().parents[1]
@@ -12,13 +12,17 @@ if str(CROSSPLATFORM_ROOT) not in sys.path:
     sys.path.insert(0, str(CROSSPLATFORM_ROOT))
 
 from ai_quota_hud import i18n  # noqa: E402
-from ai_quota_hud.models import AppSettings, MultiQuotaSnapshot, ProviderId, ProviderStatus  # noqa: E402
+from ai_quota_hud.analytics import AlertEngine, HistoryStore, make_bucket_key  # noqa: E402
+from ai_quota_hud.companion_server import CompanionServer  # noqa: E402
+from ai_quota_hud.models import AppSettings, MultiQuotaSnapshot, ProviderId, ProviderSnapshot, ProviderStatus, QuotaBucket  # noqa: E402
 from ai_quota_hud.parsers import (  # noqa: E402
     parse_antigravity,
     parse_claude_statusline,
     parse_codex_jsonl_lines,
 )
 from ai_quota_hud.providers import ClaudeProvider, CodexProvider  # noqa: E402
+from ai_quota_hud.qr_code import encode_qr  # noqa: E402
+from ai_quota_hud.updater import compare_versions  # noqa: E402
 
 
 class TestCore(unittest.TestCase):
@@ -241,6 +245,131 @@ class TestCore(unittest.TestCase):
         worst = demo.get_worst_fraction()
         self.assertIsNotNone(worst)
         self.assertAlmostEqual(worst, 0.58, places=2)
+
+    def test_history_burn_rate_and_weekly_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hist_path = Path(tmp) / "history.json"
+            hs = HistoryStore(hist_path)
+            t0 = datetime.now(timezone.utc) - timedelta(minutes=30)
+            key = make_bucket_key(ProviderId.ANTIGRAVITY, "gemini-5h")
+            hs.record_sample(key, 80, t0)
+            hs.record_sample(key, 50, t0 + timedelta(minutes=30))
+            hs.save()
+
+            hs2 = HistoryStore(hist_path)
+            eta = hs2.estimate_time_to_empty(key, t0 + timedelta(minutes=30))
+            self.assertIsNotNone(eta)
+            self.assertAlmostEqual(eta.total_seconds() / 60.0, 50.0, places=0)
+            summary = hs2.get_weekly_summary(t0 + timedelta(minutes=30))
+            self.assertEqual(summary.consumed_by_provider.get("Antigravity"), 30)
+            self.assertGreaterEqual(summary.peak_local_hour, 0)
+            self.assertEqual(len(hs2.get_sparkline_points(key, 10)), 2)
+
+    def test_alert_engine_low_hysteresis_and_reset(self) -> None:
+        i18n.set_language("en")
+        engine = AlertEngine()
+        settings = AppSettings(enable_alerts=True, alert_threshold_percent=20)
+        agy = ProviderSnapshot.create_default(ProviderId.ANTIGRAVITY)
+        agy.buckets = [QuotaBucket(id="gemini-5h", display_name="Gemini 5h", remaining_fraction=0.14)]
+        cdx = ProviderSnapshot.create_default(ProviderId.CODEX)
+        cdx.buckets = [QuotaBucket(id="primary", display_name="Codex 5h", remaining_fraction=0.90)]
+        snap = MultiQuotaSnapshot(providers=[agy, cdx], is_demo=False)
+
+        first = engine.evaluate(snap, settings)
+        self.assertEqual(len(first), 1)
+        self.assertFalse(first[0].is_reset)
+        self.assertIn("Codex", first[0].body)
+
+        agy.buckets[0].remaining_fraction = 0.12
+        suppressed = engine.evaluate(snap, settings)
+        self.assertEqual(len(suppressed), 0)
+
+        agy.buckets[0].remaining_fraction = 1.00
+        recovered = engine.evaluate(snap, settings)
+        self.assertEqual(len(recovered), 1)
+        self.assertTrue(recovered[0].is_reset)
+
+    def test_qr_encoder_companion_json_and_semver(self) -> None:
+        matrix = encode_qr("http://192.168.1.42:7890/")
+        sz = len(matrix)
+        self.assertGreaterEqual(sz, 25)
+        self.assertTrue(matrix[0][0])
+        self.assertTrue(matrix[3][3])
+        self.assertTrue(matrix[6][6])
+        self.assertFalse(matrix[1][1])
+        self.assertTrue(matrix[sz - 8][8])
+
+        srv = CompanionServer()
+        srv.update_data(MultiQuotaSnapshot.create_demo(), None)
+        payload = json.loads(srv.build_quota_json())
+        self.assertEqual(len(payload["providers"]), 3)
+        self.assertTrue(payload["is_demo"])
+
+        self.assertGreater(compare_versions("1.2.0", "v1.3.0"), 0)
+        self.assertEqual(compare_versions("1.2.0", "v1.2.0"), 0)
+        self.assertLess(compare_versions("1.2.0", "1.1.9"), 0)
+
+    def test_settings_v12_fields_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            s1 = AppSettings(
+                enable_alerts=False,
+                alert_threshold_percent=15,
+                click_through_mode=True,
+                show_sparklines=False,
+                enable_mobile_server=True,
+                mobile_server_port=8088,
+                check_updates=False,
+            )
+            s1.save(path)
+            s2 = AppSettings.load(path)
+            self.assertFalse(s2.enable_alerts)
+            self.assertEqual(s2.alert_threshold_percent, 15)
+            self.assertTrue(s2.click_through_mode)
+            self.assertFalse(s2.show_sparklines)
+            self.assertTrue(s2.enable_mobile_server)
+            self.assertEqual(s2.mobile_server_port, 8088)
+            self.assertFalse(s2.check_updates)
+
+    def test_compact_buckets_shows_weekly_then_5h(self) -> None:
+        agy = ProviderSnapshot.create_default(ProviderId.ANTIGRAVITY)
+        agy.buckets = [
+            QuotaBucket(id="gemini-5h", window="5h", remaining_fraction=0.50),
+            QuotaBucket(id="gemini-weekly", window="7d", remaining_fraction=0.30),
+        ]
+        agy_c = agy.get_compact_buckets()
+        self.assertEqual([b.percent for b in agy_c], [30, 50])
+
+        cld = ProviderSnapshot.create_default(ProviderId.CLAUDE)
+        cld.buckets = [
+            QuotaBucket(id="spend_limit", remaining_fraction=0.90),
+            QuotaBucket(id="five_hour", window="5h", remaining_fraction=0.58),
+            QuotaBucket(id="seven_day", window="7d", remaining_fraction=0.71),
+        ]
+        cld_c = cld.get_compact_buckets()
+        self.assertEqual([b.percent for b in cld_c], [71, 58])
+
+        demo = MultiQuotaSnapshot.create_demo()
+        cdx = demo.get_by_id(ProviderId.CODEX)
+        assert cdx is not None
+        self.assertEqual([b.percent for b in cdx.get_compact_buckets()], [88, 74])
+
+    def test_antigravity_3p_labels_and_compact_preference(self) -> None:
+        i18n.set_language("en")
+        self.assertEqual(i18n.localize_bucket_label("3p-weekly", "3p Weekly", "7d"), "Claude/GPT Weekly")
+        self.assertEqual(i18n.localize_bucket_label("3p-5h", "3p 5h", "5h"), "Claude/GPT 5h")
+        i18n.set_language("vi")
+        self.assertEqual(i18n.localize_bucket_label("3p-weekly", "3p Weekly", "7d"), "Claude/GPT Tuần")
+        i18n.set_language("en")
+
+        agy = ProviderSnapshot.create_default(ProviderId.ANTIGRAVITY)
+        agy.buckets = [
+            QuotaBucket(id="3p-weekly", window="7d", remaining_fraction=0.20),
+            QuotaBucket(id="3p-5h", window="5h", remaining_fraction=0.10),
+            QuotaBucket(id="gemini-5h", window="5h", remaining_fraction=0.80),
+            QuotaBucket(id="gemini-weekly", window="7d", remaining_fraction=0.60),
+        ]
+        self.assertEqual([b.id for b in agy.get_compact_buckets()], ["gemini-weekly", "gemini-5h"])
 
 
 if __name__ == "__main__":

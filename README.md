@@ -19,10 +19,24 @@ A lightweight corner overlay for **Windows, macOS, and Linux** that monitors you
   - `⇄` Snap Left / Right & `⇕` Snap Top / Bottom
   - Free drag-and-drop anywhere on screen
   - 1-click **Exit Demo** button in the header whenever Demo Mode is active
+- **Smart 2-Way Alerts & Burn-Rate ETA:**
+  - Low-quota balloon alert (default `< 20%`, configurable `10–30%`) with a quick suggestion of which healthy provider to switch to
+  - Reset recovery alert when a quota bounces back to `>= 90%`
+  - Live burn-rate estimate (`~25m left`) computed from recent local drain speed
+- **Global Hotkeys, Ghost Mode & Auto-Start:**
+  - `Ctrl+Shift+Q` (Windows) — instant show/hide HUD during screen sharing
+  - `Ctrl+Shift+G` (Windows) / **Ghost Mode** — translucent click-through overlay so the HUD never blocks clicks underneath
+  - **Run at Login** across Windows (`HKCU Run`), macOS (`LaunchAgent`), and Linux (`~/.config/autostart`)
+- **Mobile Companion HUD (LAN QR):**
+  - Turn any phone, iPad, or tablet on the same Wi-Fi into a live desk monitor via a built-in LAN server (`TcpListener` / Python `ThreadingHTTPServer`) and built-in QR scanner modal — no App Store install needed (supports Add to Home Screen & Screen Wake Lock)
+- **Inline Sparklines & 7-Day Local History:**
+  - Mini sparkline trend curve next to every bucket % and a 7-day local usage summary (`peak coding hour` + `% consumed` per provider)
+- **Built-In Update Checker & 1-Line Installers:**
+  - Quietly checks GitHub Releases once every 24h and shows a tiny `↑ vX.Y` pill when a new version drops
 - **Multi-Language UI (Live Switching):**
   - Default **English**, with instant switching via right-click or System Tray to **Tiếng Việt**, **中文 (简体)**, **日本語**, **한국어**, **Español**, and **Français**.
 - **Cross-Platform Native Builds:**
-  - **Windows:** Native C# WPF executable (~80 KB, zero extra runtime/SDK required).
+  - **Windows:** Native C# WPF executable (~191 KB, zero extra runtime/SDK required).
   - **macOS & Linux:** PySide6 implementation (`crossplatform/`) with automated GitHub Actions builds.
 
 ## Screenshots
@@ -36,7 +50,27 @@ A lightweight corner overlay for **Windows, macOS, and Linux** that monitors you
 ### Color-Coded Health Alerts & 1-Click Setup
 ![Alerts and 1-Click Setup](assets/demo-states.png)
 
+### Mobile Companion HUD (LAN QR)
+![Mobile Companion QR HUD](assets/demo-mobile-qr.png)
+
+### Smart Alerts, Burn-Rate ETA & 7-Day Stats
+![Smart Alerts and 7-Day Stats](assets/demo-alerts-stats.png)
+
 ## Quick Start
+
+### 1-Line Install / Update
+- **Windows (PowerShell):**
+  ```powershell
+  irm https://raw.githubusercontent.com/Taluv/ai-quota-hud/main/scripts/install.ps1 | iex
+  ```
+- **macOS / Linux:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/Taluv/ai-quota-hud/main/scripts/install.sh | bash
+  ```
+- **Package Manager Manifests** (included under `packaging/`):
+  - **Scoop (Windows):** `scoop install https://raw.githubusercontent.com/Taluv/ai-quota-hud/main/packaging/scoop/ai-quota-hud.json`
+  - **Homebrew (macOS):** `brew install --cask https://raw.githubusercontent.com/Taluv/ai-quota-hud/main/packaging/homebrew/ai-quota-hud.rb`
+  - **WinGet template:** `packaging/winget/Taluv.AIQuotaHUD.yaml`
 
 ### Windows
 1. Download `AIQuotaHUD-windows-x64.exe` (or `AIQuotaHUD.exe`) from the **Releases** page and double-click to run.

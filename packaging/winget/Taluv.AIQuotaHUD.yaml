@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: Taluv.AIQuotaHUD
+PackageVersion: 1.2.0
+PackageLocale: en-US
+Publisher: Taluv
+PublisherUrl: https://github.com/Taluv
+PackageName: AI Quota HUD
+PackageUrl: https://github.com/Taluv/ai-quota-hud
+License: MIT
+LicenseUrl: https://github.com/Taluv/ai-quota-hud/blob/main/LICENSE
+ShortDescription: Lightweight always-on-top corner HUD for Antigravity, Claude Code & Codex CLI quotas
+Tags:
+  - ai
+  - claude
+  - codex
+  - antigravity
+  - hud
+  - quota
+Installers:
+  - Architecture: x64
+    InstallerType: portable
+    InstallerUrl: https://github.com/Taluv/ai-quota-hud/releases/download/v1.2.0/AIQuotaHUD-windows-x64.exe
+    Commands:
+      - ai-quota-hud
+ManifestType: singleton
+ManifestVersion: 1.6.0

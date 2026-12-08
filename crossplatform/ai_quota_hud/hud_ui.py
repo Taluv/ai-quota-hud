@@ -5,12 +5,14 @@ import sys
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QGuiApplication, QMouseEvent
+from PySide6.QtCore import QPoint, QPointF, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication, QMouseEvent, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMenu,
     QProgressBar,
     QPushButton,
@@ -19,8 +21,21 @@ from PySide6.QtWidgets import (
 )
 
 from . import i18n
-from .models import AppSettings, MultiQuotaSnapshot, ProviderId, ProviderSnapshot, ProviderStatus, QuotaBucket
+from .analytics import HistoryStore, WeeklySummary, make_bucket_key
+from .companion_server import CompanionServer
+from .models import (
+    AppSettings,
+    MultiQuotaSnapshot,
+    ProviderId,
+    ProviderSnapshot,
+    ProviderStatus,
+    QuotaBucket,
+    is_startup_enabled,
+    set_startup_enabled,
+)
 from .providers import AntigravityProvider, ClaudeProvider
+from .qr_code import encode_qr
+from .updater import RELEASES_PAGE_URL, UpdateCheckResult
 
 SCREEN_MARGIN = 14
 EXPANDED_WIDTH = 286
@@ -46,7 +61,13 @@ def _status_badge_text(status: ProviderStatus) -> str:
     return ""
 
 
-def _format_bucket_subtext(bucket: QuotaBucket, utc_now: datetime) -> str:
+def _format_bucket_subtext(
+    bucket: QuotaBucket,
+    utc_now: datetime,
+    provider_id: Optional[ProviderId] = None,
+    is_demo: bool = False,
+    history: Optional[HistoryStore] = None,
+) -> str:
     countdown = bucket.get_reset_countdown_text(utc_now)
     reset_due = i18n.t("reset_due")
     reset_part = (
@@ -54,26 +75,100 @@ def _format_bucket_subtext(bucket: QuotaBucket, utc_now: datetime) -> str:
         if countdown == "—"
         else (countdown if countdown == reset_due else i18n.t("reset_in", countdown=countdown))
     )
+    parts = [reset_part]
+    if not is_demo and history is not None and provider_id is not None:
+        key = make_bucket_key(provider_id, bucket.id)
+        eta = history.estimate_time_to_empty(key, utc_now)
+        if eta is not None:
+            parts.append(i18n.t("eta_left", eta=i18n.format_countdown(int(eta.total_seconds()))))
     if bucket.extra_note:
-        return f"{reset_part} · {bucket.extra_note}"
-    return reset_part
+        parts.append(bucket.extra_note)
+    return " · ".join(parts)
+
+
+class SparklineWidget(QWidget):
+    def __init__(self, points: List[int], color_hex: str) -> None:
+        super().__init__()
+        self._points = points
+        self._color = color_hex
+        self.setFixedSize(36, 11)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if len(self._points) < 2:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(QColor(self._color), 1.3))
+        w = float(self.width())
+        h = float(self.height())
+        poly = QPolygonF()
+        n = len(self._points)
+        for idx, val in enumerate(self._points):
+            x = (idx / (n - 1)) * (w - 2.0) + 1.0
+            clamped = max(0, min(100, val))
+            y = h - 1.5 - (clamped / 100.0) * (h - 3.0)
+            poly.append(QPointF(x, y))
+        painter.drawPolyline(poly)
+        painter.end()
+
+
+class _QrMatrixWidget(QWidget):
+    def __init__(self, text: str, size_px: int = 196) -> None:
+        super().__init__()
+        self._matrix = encode_qr(text)
+        self._size_px = size_px
+        self.setFixedSize(size_px, size_px)
+
+    def set_text(self, text: str) -> None:
+        self._matrix = encode_qr(text)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.fillRect(0, 0, self.width(), self.height(), QColor("#FFFFFF"))
+        n = len(self._matrix)
+        if n == 0:
+            painter.end()
+            return
+        cell = float(min(self.width(), self.height())) / float(n + 4)
+        painter.setBrush(QColor("#000000"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        for r in range(n):
+            for c in range(n):
+                if self._matrix[r][c]:
+                    painter.drawRect(
+                        int((c + 2) * cell),
+                        int((r + 2) * cell),
+                        max(1, int(cell + 0.9)),
+                        max(1, int(cell + 0.9)),
+                    )
+        painter.end()
 
 
 class HudWindow(QWidget):
     refresh_requested = Signal()
     settings_changed = Signal()
     exit_requested = Signal()
+    mobile_server_toggle_requested = Signal()
+    check_update_requested = Signal()
 
     def __init__(self, settings: AppSettings) -> None:
         super().__init__()
         self.settings = settings
         self._snapshot: Optional[MultiQuotaSnapshot] = None
+        self._history: Optional[HistoryStore] = None
+        self._companion_server: Optional[CompanionServer] = None
+        self._update_info: Optional[UpdateCheckResult] = None
         self._is_loading = False
+        self._show_stats_view = False
         self._drag_offset: Optional[QPoint] = None
-        self._bucket_rows: List[Tuple[QuotaBucket, QLabel]] = []
+        self._bucket_rows: List[Tuple[QuotaBucket, QLabel, ProviderId, bool]] = []
         self._tab_buttons: Dict[str, QPushButton] = {}
+        self._qr_dialog: Optional[QDialog] = None
 
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+        if self.settings.click_through_mode:
+            flags |= Qt.WindowType.WindowTransparentForInput
         self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setWindowTitle("AI Quota HUD")
@@ -149,6 +244,11 @@ class HudWindow(QWidget):
         self._exit_demo_btn.setVisible(False)
         self._exit_demo_btn.clicked.connect(self.exit_demo_mode)
         row.addWidget(self._exit_demo_btn)
+
+        self._update_badge_btn = self._create_pill_btn("↑", "rgba(52, 211, 153, 42)", "#6EE7B7")
+        self._update_badge_btn.setVisible(False)
+        self._update_badge_btn.clicked.connect(self.open_update_page)
+        row.addWidget(self._update_badge_btn)
 
         row.addStretch(1)
 
@@ -399,6 +499,10 @@ class HudWindow(QWidget):
         self._bucket_rows.clear()
         self._clear_layout(self._body_layout)
 
+        if self._show_stats_view:
+            self._body_layout.addWidget(self._build_stats_card())
+            return
+
         if self._snapshot is None or not self._snapshot.providers:
             lbl = QLabel(i18n.t("checking_sources"))
             lbl.setStyleSheet("color: #94A3B8; font-size: 11px;")
@@ -454,10 +558,16 @@ class HudWindow(QWidget):
         col.addLayout(top)
 
         if p.status == ProviderStatus.OK and p.buckets:
-            buckets = p.buckets[:2] if compact_spacing else p.buckets
+            filtered = [
+                b for b in p.buckets
+                if not (p.provider == ProviderId.ANTIGRAVITY and not self.settings.show_antigravity_3p and b.is_third_party_bucket())
+            ]
+            if not filtered:
+                filtered = p.buckets
+            buckets = filtered[:2] if compact_spacing else filtered
             now_utc = datetime.now(timezone.utc)
             for b in buckets:
-                col.addWidget(self._build_bucket_row(b, now_utc))
+                col.addWidget(self._build_bucket_row(b, now_utc, p.provider, self.settings.demo_mode))
         else:
             msg = QLabel(p.get_localized_message())
             msg.setWordWrap(True)
@@ -489,7 +599,13 @@ class HudWindow(QWidget):
 
         return card
 
-    def _build_bucket_row(self, bucket: QuotaBucket, now_utc: datetime) -> QWidget:
+    def _build_bucket_row(
+        self,
+        bucket: QuotaBucket,
+        now_utc: datetime,
+        provider_id: ProviderId,
+        is_demo: bool,
+    ) -> QWidget:
         holder = QWidget()
         holder.setStyleSheet("border: none; background: transparent;")
         col = QVBoxLayout(holder)
@@ -504,6 +620,17 @@ class HudWindow(QWidget):
         top.addStretch(1)
 
         color = _health_hex(bucket.remaining_fraction)
+
+        if self.settings.show_sparklines:
+            key = make_bucket_key(provider_id, bucket.id)
+            pts = (
+                HistoryStore.get_demo_sparkline(key)
+                if is_demo
+                else (self._history.get_sparkline_points(key, 18) if self._history is not None else [])
+            )
+            if len(pts) >= 2:
+                top.addWidget(SparklineWidget(pts, color))
+
         pct = QLabel(f"{bucket.percent}%")
         pct.setStyleSheet(f"color: {color}; font-size: 11.5px; font-weight: 700;")
         top.addWidget(pct)
@@ -529,12 +656,53 @@ class HudWindow(QWidget):
         )
         col.addWidget(bar)
 
-        reset_lbl = QLabel(_format_bucket_subtext(bucket, now_utc))
+        reset_lbl = QLabel(_format_bucket_subtext(bucket, now_utc, provider_id, is_demo, self._history))
         reset_lbl.setStyleSheet("color: #94A3B8; font-size: 9.5px;")
         col.addWidget(reset_lbl)
 
-        self._bucket_rows.append((bucket, reset_lbl))
+        self._bucket_rows.append((bucket, reset_lbl, provider_id, is_demo))
         return holder
+
+    def _build_stats_card(self) -> QFrame:
+        card = QFrame()
+        card.setStyleSheet(
+            """
+            QFrame {
+                background-color: rgba(255, 255, 255, 18);
+                border: 1px solid rgba(255, 255, 255, 26);
+                border-radius: 8px;
+            }
+            """
+        )
+        col = QVBoxLayout(card)
+        col.setContentsMargins(9, 8, 9, 8)
+        col.setSpacing(4)
+
+        head = QLabel(i18n.t("stats_title"))
+        head.setStyleSheet("color: #F1F5F9; font-size: 11.5px; font-weight: 600; border: none; background: transparent;")
+        col.addWidget(head)
+
+        summary = self._history.get_weekly_summary(datetime.now(timezone.utc)) if self._history else WeeklySummary()
+        if not summary.consumed_by_provider and summary.peak_local_hour < 0:
+            empty = QLabel(i18n.t("stats_no_history"))
+            empty.setWordWrap(True)
+            empty.setStyleSheet("color: #94A3B8; font-size: 10.5px; border: none; background: transparent;")
+            col.addWidget(empty)
+        else:
+            if summary.peak_local_hour >= 0:
+                peak = QLabel(i18n.t("stats_peak_hour", hour=f"{summary.peak_local_hour:02d}"))
+                peak.setStyleSheet("color: #7DD3FC; font-size: 10.5px; border: none; background: transparent;")
+                col.addWidget(peak)
+            for prov_name, consumed in summary.consumed_by_provider.items():
+                row_lbl = QLabel(i18n.t("stats_weekly_used", provider=prov_name, pct=consumed))
+                row_lbl.setStyleSheet("color: #CBD5E1; font-size: 10.5px; border: none; background: transparent;")
+                col.addWidget(row_lbl)
+
+        back_btn = self._create_pill_btn(i18n.t("stats_close"), "rgba(56, 189, 248, 42)", "#7DD3FC")
+        back_btn.setFixedHeight(22)
+        back_btn.clicked.connect(self.toggle_stats_view)
+        col.addWidget(back_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        return card
 
     def _render_compact_pill(self) -> None:
         self._clear_layout(self._pill_summary_layout)
@@ -548,8 +716,8 @@ class HudWindow(QWidget):
         for p in self._snapshot.providers:
             if p.status != ProviderStatus.OK:
                 continue
-            primary = p.get_primary_bucket()
-            if primary is None:
+            compact_buckets = p.get_compact_buckets()
+            if not compact_buckets:
                 continue
             if shown > 0:
                 sep = QLabel("·")
@@ -564,9 +732,11 @@ class HudWindow(QWidget):
             code.setStyleSheet("color: #CBD5E1; font-size: 11px; font-weight: 600;")
             self._pill_summary_layout.addWidget(code)
 
-            pct = QLabel(f"{primary.percent}%")
-            pct.setStyleSheet(f"color: {_health_hex(primary.remaining_fraction)}; font-size: 11.5px; font-weight: 700;")
-            self._pill_summary_layout.addWidget(pct)
+            for b in compact_buckets:
+                pct = QLabel(f"{b.percent}%")
+                pct.setToolTip(f"{i18n.localize_bucket_label(b.id, b.display_name, b.window)}: {b.percent}%")
+                pct.setStyleSheet(f"color: {_health_hex(b.remaining_fraction)}; font-size: 11.5px; font-weight: 700;")
+                self._pill_summary_layout.addWidget(pct)
             shown += 1
 
         if shown == 0:
@@ -578,11 +748,73 @@ class HudWindow(QWidget):
         if self._is_loading or not self._bucket_rows:
             return
         now_utc = datetime.now(timezone.utc)
-        for bucket, lbl in self._bucket_rows:
-            lbl.setText(_format_bucket_subtext(bucket, now_utc))
+        for bucket, lbl, provider_id, is_demo in self._bucket_rows:
+            lbl.setText(_format_bucket_subtext(bucket, now_utc, provider_id, is_demo, self._history))
+
+    def attach_services(self, history: HistoryStore, companion_server: CompanionServer) -> None:
+        self._history = history
+        self._companion_server = companion_server
+
+    def set_update_available(self, info: Optional[UpdateCheckResult]) -> None:
+        self._update_info = info
+        if info is not None and info.update_available and info.latest_version:
+            self._update_badge_btn.setText(i18n.t("update_badge", version=info.latest_version))
+            self._update_badge_btn.setToolTip(i18n.t("menu_update_available", version=info.latest_version))
+            self._update_badge_btn.setVisible(True)
+        else:
+            self._update_badge_btn.setVisible(False)
+
+    def open_update_page(self) -> None:
+        url = self._update_info.release_url if (self._update_info and self._update_info.release_url) else RELEASES_PAGE_URL
+        QDesktopServices.openUrl(QUrl(url))
+
+    @property
+    def is_stats_view_open(self) -> bool:
+        return self._show_stats_view
+
+    def toggle_stats_view(self) -> None:
+        self._show_stats_view = not self._show_stats_view
+        if self.settings.compact_mode and self._show_stats_view:
+            self.settings.compact_mode = False
+            self.settings.save()
+            self.apply_settings_to_visuals()
+        self._render_body()
+        self._repack_and_snap()
+        self.settings_changed.emit()
+
+    def set_click_through(self, enabled: bool) -> None:
+        self.settings.click_through_mode = enabled
+        self.settings.save()
+        was_visible = self.isVisible()
+        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+        if enabled:
+            flags |= Qt.WindowType.WindowTransparentForInput
+        self.setWindowFlags(flags)
+        self.apply_settings_to_visuals()
+        if was_visible:
+            self.show()
+        self.settings_changed.emit()
+
+    def toggle_click_through(self) -> None:
+        self.set_click_through(not self.settings.click_through_mode)
 
     def apply_settings_to_visuals(self) -> None:
-        self.setWindowOpacity(self.settings.opacity)
+        op = min(self.settings.opacity, 0.42) if self.settings.click_through_mode else self.settings.opacity
+        self.setWindowOpacity(op)
+        border_col = "rgba(56, 189, 248, 120)" if self.settings.click_through_mode else "rgba(255, 255, 255, 56)"
+        self._card.setStyleSheet(
+            f"""
+            #HudCard {{
+                background-color: rgba(17, 22, 34, 236);
+                border: 1px solid {border_col};
+                border-radius: 12px;
+            }}
+            QLabel {{
+                color: #E2E8F0;
+                font-family: -apple-system, "Segoe UI", "Inter", sans-serif;
+            }}
+            """
+        )
         self._exit_demo_btn.setVisible(self.settings.demo_mode)
         self._pill_exit_demo_btn.setVisible(self.settings.demo_mode)
         self._update_tab_styles()
@@ -751,7 +983,12 @@ class HudWindow(QWidget):
             tab_menu.addAction(a)
 
         prov_menu = menu.addMenu(i18n.t("menu_providers"))
-        for attr, title in [("enable_antigravity", "Antigravity (agy)"), ("enable_claude", "Claude Code"), ("enable_codex", "Codex CLI")]:
+        for attr, title in [
+            ("enable_antigravity", "Antigravity (agy)"),
+            ("enable_claude", "Claude Code"),
+            ("enable_codex", "Codex CLI"),
+            ("show_antigravity_3p", i18n.t("menu_show_3p")),
+        ]:
             cur = getattr(self.settings, attr)
             a = QAction(title, prov_menu, checkable=True, checked=cur)
             a.triggered.connect(lambda _c=False, name=attr, val=not cur: self._toggle_provider(name, val))
@@ -790,6 +1027,51 @@ class HudWindow(QWidget):
         act_demo.triggered.connect(lambda: self.exit_demo_mode() if self.settings.demo_mode else self.enable_demo_mode())
         menu.addAction(act_demo)
 
+        act_startup = QAction(i18n.t("menu_startup"), menu, checkable=True, checked=is_startup_enabled())
+        act_startup.triggered.connect(lambda: (set_startup_enabled(not is_startup_enabled()), self.settings_changed.emit()))
+        menu.addAction(act_startup)
+
+        menu.addSeparator()
+
+        act_alerts = QAction(i18n.t("menu_alerts"), menu, checkable=True, checked=self.settings.enable_alerts)
+        act_alerts.triggered.connect(self._toggle_alerts)
+        menu.addAction(act_alerts)
+
+        thresh_menu = menu.addMenu(i18n.t("menu_alert_threshold"))
+        for pct in (10, 15, 20, 30):
+            a = QAction(f"{pct}%", thresh_menu, checkable=True, checked=(self.settings.alert_threshold_percent == pct))
+            a.triggered.connect(lambda _c=False, v=pct: self._set_alert_threshold(v))
+            thresh_menu.addAction(a)
+
+        act_spark = QAction(i18n.t("menu_sparklines"), menu, checkable=True, checked=self.settings.show_sparklines)
+        act_spark.triggered.connect(self._toggle_sparklines)
+        menu.addAction(act_spark)
+
+        act_stats = QAction(i18n.t("menu_history_stats"), menu, checkable=True, checked=self._show_stats_view)
+        act_stats.triggered.connect(self.toggle_stats_view)
+        menu.addAction(act_stats)
+
+        act_ghost = QAction(i18n.t("menu_ghost_mode"), menu, checkable=True, checked=self.settings.click_through_mode)
+        act_ghost.triggered.connect(self.toggle_click_through)
+        menu.addAction(act_ghost)
+
+        act_mobile = QAction(i18n.t("menu_mobile_hud"), menu)
+        act_mobile.triggered.connect(self.show_mobile_qr_dialog)
+        menu.addAction(act_mobile)
+
+        update_lbl = (
+            i18n.t("menu_update_available", version=self._update_info.latest_version)
+            if (self._update_info and self._update_info.update_available)
+            else i18n.t("menu_check_updates")
+        )
+        act_update = QAction(update_lbl, menu)
+        act_update.triggered.connect(
+            lambda: self.open_update_page()
+            if (self._update_info and self._update_info.update_available)
+            else self.check_update_requested.emit()
+        )
+        menu.addAction(act_update)
+
         menu.addSeparator()
         act_hide = QAction(i18n.t("menu_hide"), menu)
         act_hide.triggered.connect(self.hide)
@@ -800,6 +1082,108 @@ class HudWindow(QWidget):
         menu.addAction(act_exit)
 
         menu.exec(global_pos)
+
+    def _toggle_alerts(self) -> None:
+        self.settings.enable_alerts = not self.settings.enable_alerts
+        self.settings.save()
+        self.settings_changed.emit()
+
+    def _set_alert_threshold(self, pct: int) -> None:
+        self.settings.alert_threshold_percent = pct
+        self.settings.save()
+        self.settings_changed.emit()
+
+    def _toggle_sparklines(self) -> None:
+        self.settings.show_sparklines = not self.settings.show_sparklines
+        self.settings.save()
+        self._render_body()
+        self._repack_and_snap()
+        self.settings_changed.emit()
+
+    def show_mobile_qr_dialog(self) -> None:
+        if self._companion_server is not None and not self._companion_server.is_running:
+            self.settings.enable_mobile_server = True
+            self.settings.save()
+            self.mobile_server_toggle_requested.emit()
+
+        if self._qr_dialog is not None:
+            self._qr_dialog.close()
+            self._qr_dialog = None
+
+        dlg = QDialog()
+        dlg.setWindowTitle(i18n.t("qr_title"))
+        dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        dlg.setFixedWidth(330)
+        dlg.setStyleSheet("QDialog { background-color: #0F172A; color: #F8FAFC; }")
+
+        col = QVBoxLayout(dlg)
+        col.setContentsMargins(16, 14, 16, 14)
+        col.setSpacing(8)
+
+        title = QLabel(i18n.t("qr_title"))
+        title.setStyleSheet("font-size: 15px; font-weight: 700; color: #F8FAFC;")
+        col.addWidget(title)
+
+        sub = QLabel(i18n.t("qr_subtitle"))
+        sub.setWordWrap(True)
+        sub.setStyleSheet("font-size: 11.5px; color: #94A3B8;")
+        col.addWidget(sub)
+
+        url = self._companion_server.get_lan_url() if self._companion_server else "http://127.0.0.1:7890/"
+        qr_widget = _QrMatrixWidget(url, 196)
+        col.addWidget(qr_widget, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        url_edit = QLineEdit(url)
+        url_edit.setReadOnly(True)
+        url_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        url_edit.setStyleSheet(
+            "background: #1E293B; color: #7DD3FC; border: 1px solid #334155; border-radius: 6px; padding: 5px; font-family: monospace;"
+        )
+        col.addWidget(url_edit)
+
+        hint = QLabel(i18n.t("qr_hint"))
+        hint.setWordWrap(True)
+        hint.setStyleSheet("font-size: 10.5px; color: #94A3B8;")
+        col.addWidget(hint)
+
+        btn_row = QHBoxLayout()
+        copy_btn = self._create_pill_btn(i18n.t("qr_copy_url"), "#38BDF8", "#0F172A")
+        copy_btn.clicked.connect(
+            lambda: (QGuiApplication.clipboard().setText(url_edit.text()), copy_btn.setText(i18n.t("qr_copied")))
+        )
+        btn_row.addWidget(copy_btn)
+
+        is_on = bool(self._companion_server and self._companion_server.is_running)
+        srv_btn = self._create_pill_btn(
+            i18n.t("qr_server_on") if is_on else i18n.t("qr_server_off"),
+            "#1E293B",
+            "#E2E8F0",
+        )
+
+        def _toggle_srv() -> None:
+            if self._companion_server is None:
+                return
+            self.settings.enable_mobile_server = not self._companion_server.is_running
+            self.settings.save()
+            self.mobile_server_toggle_requested.emit()
+            running_now = self._companion_server.is_running
+            srv_btn.setText(i18n.t("qr_server_on") if running_now else i18n.t("qr_server_off"))
+            if running_now:
+                nxt = self._companion_server.get_lan_url()
+                url_edit.setText(nxt)
+                qr_widget.set_text(nxt)
+            self.settings_changed.emit()
+
+        srv_btn.clicked.connect(_toggle_srv)
+        btn_row.addWidget(srv_btn)
+
+        close_btn = self._create_pill_btn(i18n.t("qr_close"), "#334155", "#F8FAFC")
+        close_btn.clicked.connect(dlg.close)
+        btn_row.addWidget(close_btn)
+        col.addLayout(btn_row)
+
+        self._qr_dialog = dlg
+        dlg.show()
 
     def _toggle_provider(self, attr: str, value: bool) -> None:
         setattr(self.settings, attr, value)

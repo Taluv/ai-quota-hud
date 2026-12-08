@@ -6,9 +6,19 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from . import i18n
-from .models import AppSettings, MultiQuotaSnapshot, ProviderStatus
+from .analytics import AlertEngine, HistoryStore
+from .companion_server import CompanionServer
+from .models import (
+    APP_VERSION,
+    AppSettings,
+    MultiQuotaSnapshot,
+    ProviderStatus,
+    is_startup_enabled,
+    set_startup_enabled,
+)
 from .parsers import parse_antigravity, parse_claude_statusline, parse_codex_jsonl_lines
 from .providers import QuotaAggregator
+from .updater import UpdateCheckResult, check_latest_release
 
 
 def run_self_test() -> int:
@@ -64,17 +74,26 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     class _PollBridge(QObject):
         finished = Signal(object)
+        update_checked = Signal(object, bool)
 
     app = QApplication([sys.argv[0]] + args)
     app.setQuitOnLastWindowClosed(False)
 
     settings = AppSettings.load()
     i18n.set_language(settings.language)
+    history = HistoryStore()
+    alert_engine = AlertEngine()
+    companion = CompanionServer()
+    if settings.enable_mobile_server:
+        companion.start(settings.mobile_server_port)
+
     hud = HudWindow(settings)
+    hud.attach_services(history, companion)
     bridge = _PollBridge()
-    executor = ThreadPoolExecutor(max_workers=1)
+    executor = ThreadPoolExecutor(max_workers=2)
     fetching = {"active": False}
     last_lang = {"code": i18n.get_language()}
+    latest_update: dict = {"info": None}
 
     def build_tray_icon(hex_color: str) -> QIcon:
         pm = QPixmap(32, 32)
@@ -108,12 +127,34 @@ def main(argv: Optional[List[str]] = None) -> int:
         act_refresh = QAction(i18n.t("menu_refresh"), menu)
         act_compact = QAction(i18n.t("menu_compact"), menu, checkable=True, checked=settings.compact_mode)
         act_demo = QAction(i18n.t("menu_demo"), menu, checkable=True, checked=settings.demo_mode)
+        act_startup = QAction(i18n.t("menu_startup"), menu, checkable=True, checked=is_startup_enabled())
+        act_alerts = QAction(i18n.t("menu_alerts"), menu, checkable=True, checked=settings.enable_alerts)
+        act_ghost = QAction(i18n.t("menu_ghost_mode"), menu, checkable=True, checked=settings.click_through_mode)
+        act_mobile = QAction(i18n.t("menu_mobile_hud"), menu)
+        act_stats = QAction(i18n.t("menu_history_stats"), menu, checkable=True, checked=hud.is_stats_view_open)
+        info = latest_update["info"]
+        update_lbl = (
+            i18n.t("menu_update_available", version=info.latest_version)
+            if (info is not None and info.update_available)
+            else i18n.t("menu_check_updates")
+        )
+        act_update = QAction(update_lbl, menu)
         act_quit = QAction(i18n.t("menu_exit"), menu)
 
         act_toggle.triggered.connect(toggle_hud)
         act_refresh.triggered.connect(trigger_refresh)
         act_compact.triggered.connect(hud.toggle_compact_mode)
         act_demo.triggered.connect(lambda: hud.exit_demo_mode() if settings.demo_mode else hud.enable_demo_mode())
+        act_startup.triggered.connect(lambda: (set_startup_enabled(not is_startup_enabled()), sync_tray_checks()))
+        act_alerts.triggered.connect(lambda: (setattr(settings, "enable_alerts", not settings.enable_alerts), settings.save(), sync_tray_checks()))
+        act_ghost.triggered.connect(hud.toggle_click_through)
+        act_mobile.triggered.connect(hud.show_mobile_qr_dialog)
+        act_stats.triggered.connect(hud.toggle_stats_view)
+        act_update.triggered.connect(
+            lambda: hud.open_update_page()
+            if (latest_update["info"] is not None and latest_update["info"].update_available)
+            else trigger_update_check(True)
+        )
         act_quit.triggered.connect(shutdown_all)
 
         corner_menu = menu.addMenu(i18n.t("menu_corner"))
@@ -140,6 +181,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         menu.addMenu(lang_menu)
         menu.addAction(act_compact)
         menu.addAction(act_demo)
+        menu.addAction(act_startup)
+        menu.addSeparator()
+        menu.addAction(act_alerts)
+        menu.addAction(act_stats)
+        menu.addAction(act_ghost)
+        menu.addAction(act_mobile)
+        menu.addAction(act_update)
         menu.addSeparator()
         menu.addAction(act_quit)
 
@@ -150,6 +198,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         tray_refs["compact"] = act_compact
         tray_refs["demo"] = act_demo
+        tray_refs["startup"] = act_startup
+        tray_refs["alerts"] = act_alerts
+        tray_refs["ghost"] = act_ghost
+        tray_refs["stats"] = act_stats
+        tray_refs["update"] = act_update
         last_lang["code"] = i18n.get_language()
 
     def sync_tray_checks() -> None:
@@ -157,6 +210,41 @@ def main(argv: Optional[List[str]] = None) -> int:
             tray_refs["compact"].setChecked(settings.compact_mode)
         if "demo" in tray_refs:
             tray_refs["demo"].setChecked(settings.demo_mode)
+        if "startup" in tray_refs:
+            tray_refs["startup"].setChecked(is_startup_enabled())
+        if "alerts" in tray_refs:
+            tray_refs["alerts"].setChecked(settings.enable_alerts)
+        if "ghost" in tray_refs:
+            tray_refs["ghost"].setChecked(settings.click_through_mode)
+        if "stats" in tray_refs:
+            tray_refs["stats"].setChecked(hud.is_stats_view_open)
+
+    def sync_mobile_server() -> None:
+        if settings.enable_mobile_server:
+            if not companion.is_running:
+                companion.start(settings.mobile_server_port)
+        else:
+            companion.stop()
+
+    def trigger_update_check(manual: bool = False) -> None:
+        def _worker() -> None:
+            res = check_latest_release(APP_VERSION, ignore_cache=manual)
+            bridge.update_checked.emit(res, manual)
+
+        executor.submit(_worker)
+
+    def on_update_checked(res: UpdateCheckResult, manual: bool) -> None:
+        latest_update["info"] = res
+        hud.set_update_available(res)
+        if "update" in tray_refs and res.update_available:
+            tray_refs["update"].setText(i18n.t("menu_update_available", version=res.latest_version))
+        if manual and tray.supportsMessages():
+            msg = (
+                i18n.t("menu_update_available", version=res.latest_version)
+                if res.update_available
+                else i18n.t("update_none", version=APP_VERSION)
+            )
+            tray.showMessage("AI Quota HUD", msg, QSystemTrayIcon.MessageIcon.Information, 4000)
 
     tray.activated.connect(lambda reason: toggle_hud() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
     tray.show()
@@ -175,6 +263,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     def on_snapshot(snap: MultiQuotaSnapshot) -> None:
         fetching["active"] = False
+        history.record_snapshot(snap)
+        companion.update_data(snap, history)
+        for alert in alert_engine.evaluate(snap, settings):
+            if tray.supportsMessages():
+                icon = QSystemTrayIcon.MessageIcon.Information if alert.is_reset else QSystemTrayIcon.MessageIcon.Warning
+                tray.showMessage(alert.title, alert.body, icon, 5000)
         hud.update_snapshot(snap)
 
         worst = snap.get_worst_fraction()
@@ -217,18 +311,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     def shutdown_all() -> None:
         poll_timer.stop()
         tick_timer.stop()
+        companion.stop()
         tray.hide()
         hud.close()
         executor.shutdown(wait=False)
         app.quit()
 
     bridge.finished.connect(on_snapshot)
+    bridge.update_checked.connect(on_update_checked)
     hud.refresh_requested.connect(trigger_refresh)
     hud.settings_changed.connect(on_settings_changed)
+    hud.mobile_server_toggle_requested.connect(sync_mobile_server)
+    hud.check_update_requested.connect(lambda: trigger_update_check(True))
     hud.exit_requested.connect(shutdown_all)
 
     rebuild_tray_menu()
     hud.show()
     hud.ensure_on_screen()
     trigger_refresh()
+    if settings.check_updates:
+        trigger_update_check(False)
     return app.exec()

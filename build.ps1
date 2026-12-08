@@ -30,6 +30,10 @@ $Refs = @(
 $SrcFiles = @(
     (Join-Path $SrcDir "Localization.cs"),
     (Join-Path $SrcDir "Models.cs"),
+    (Join-Path $SrcDir "Analytics.cs"),
+    (Join-Path $SrcDir "QrCode.cs"),
+    (Join-Path $SrcDir "CompanionServer.cs"),
+    (Join-Path $SrcDir "Updater.cs"),
     (Join-Path $SrcDir "Parsers.cs"),
     (Join-Path $SrcDir "Providers.cs"),
     (Join-Path $SrcDir "HudWindow.cs"),

@@ -144,6 +144,14 @@ namespace AIQuotaHUD
 
             if (id == "gemini-5h" || id == "gemini-5-hour") return "Gemini 5h";
             if (id == "gemini-weekly" || id == "gemini-7d") return Tf("lbl_gemini_weekly");
+            if (id == "3p-weekly" || id == "3p_weekly" || id == "3p-7d" || id == "3p_7d" || id == "third-party-weekly")
+            {
+                return T("lbl_3p_weekly");
+            }
+            if (id == "3p-5h" || id == "3p_5h" || id == "3p-5-hour" || id == "third-party-5h")
+            {
+                return T("lbl_3p_5h");
+            }
             if (id == "claude-weekly" || id == "claude-gpt-weekly" || id == "claude-gpt") return "Claude / GPT";
             if (id == "claude-5h") return "Claude / GPT 5h";
             if (id == "five_hour") return "Claude 5h";
@@ -253,6 +261,38 @@ namespace AIQuotaHUD
             en["menu_exit"] = "Exit";
             en["tray_no_data"] = "AI Quota HUD (No data yet)";
             en["setup_pill"] = "● AI Quota · Setup";
+            en["eta_left"] = "~{0} left";
+            en["alert_low_title"] = "{0} low quota ({1}%)";
+            en["alert_low_body"] = "{0} is down to {1}%.";
+            en["alert_low_switch"] = "Switch to {0} ({1}% left).";
+            en["alert_reset_title"] = "{0} quota reset!";
+            en["alert_reset_body"] = "{0} recovered to {1}% — ready to code.";
+            en["menu_alerts"] = "Quota Alerts (Low & Reset)";
+            en["menu_alert_threshold"] = "Alert Threshold";
+            en["menu_ghost_mode"] = "Ghost Mode (Click-through · Ctrl+Shift+G)";
+            en["menu_sparklines"] = "Inline Sparklines";
+            en["menu_mobile_hud"] = "Mobile Companion HUD (QR)...";
+            en["menu_history_stats"] = "Usage History & Stats";
+            en["menu_check_updates"] = "Check for Updates";
+            en["menu_update_available"] = "Update available: {0}";
+            en["qr_title"] = "Mobile Companion HUD";
+            en["qr_subtitle"] = "Scan QR on phone or tablet (same Wi-Fi):";
+            en["qr_hint"] = "Open in Safari/Chrome → Add to Home Screen for an always-on desk monitor.";
+            en["qr_copy_url"] = "Copy URL";
+            en["qr_copied"] = "Copied!";
+            en["qr_server_on"] = "LAN Server: Running";
+            en["qr_server_off"] = "LAN Server: Stopped";
+            en["qr_close"] = "Close";
+            en["stats_title"] = "7-Day Local Usage Stats";
+            en["stats_peak_hour"] = "Peak coding hour: {0}:00";
+            en["stats_weekly_used"] = "{0}: {1}% consumed";
+            en["stats_no_history"] = "Collecting samples... Keep HUD running to chart history.";
+            en["stats_close"] = "Back to Quota";
+            en["update_badge"] = "↑ {0}";
+            en["update_none"] = "Up to date (v{0})";
+            en["lbl_3p_weekly"] = "Claude/GPT Weekly";
+            en["lbl_3p_5h"] = "Claude/GPT 5h";
+            en["menu_show_3p"] = "Antigravity 3P (Claude/GPT)";
             map["en"] = en;
 
             // Tiếng Việt
@@ -342,6 +382,38 @@ namespace AIQuotaHUD
             vi["menu_exit"] = "Thoát";
             vi["tray_no_data"] = "AI Quota HUD (Chưa có dữ liệu)";
             vi["setup_pill"] = "● AI Quota · Setup";
+            vi["eta_left"] = "còn ~{0}";
+            vi["alert_low_title"] = "{0} sắp hết quota ({1}%)";
+            vi["alert_low_body"] = "{0} chỉ còn {1}%.";
+            vi["alert_low_switch"] = "Chuyển sang {0} (còn {1}%).";
+            vi["alert_reset_title"] = "{0} đã hồi quota!";
+            vi["alert_reset_body"] = "{0} đã hồi lên {1}% — chiến tiếp thôi.";
+            vi["menu_alerts"] = "Cảnh báo thông minh (Sắp hết & Hồi)";
+            vi["menu_alert_threshold"] = "Ngưỡng cảnh báo";
+            vi["menu_ghost_mode"] = "Chế độ Ghost (Xuyên chuột · Ctrl+Shift+G)";
+            vi["menu_sparklines"] = "Biểu đồ Sparkline mini";
+            vi["menu_mobile_hud"] = "Màn hình phụ Điện thoại (QR)...";
+            vi["menu_history_stats"] = "Thống kê sử dụng 7 ngày";
+            vi["menu_check_updates"] = "Kiểm tra cập nhật";
+            vi["menu_update_available"] = "Có bản mới: {0}";
+            vi["qr_title"] = "Màn hình phụ Điện thoại / Tablet";
+            vi["qr_subtitle"] = "Quét mã QR bằng điện thoại (cùng Wi-Fi):";
+            vi["qr_hint"] = "Mở bằng Safari/Chrome → Thêm vào màn hình chính để đặt làm đồng hồ bàn.";
+            vi["qr_copy_url"] = "Sao chép link";
+            vi["qr_copied"] = "Đã chép!";
+            vi["qr_server_on"] = "LAN Server: Đang bật";
+            vi["qr_server_off"] = "LAN Server: Đang tắt";
+            vi["qr_close"] = "Đóng";
+            vi["stats_title"] = "Thống kê 7 ngày (Local)";
+            vi["stats_peak_hour"] = "Giờ code cao điểm: {0}:00";
+            vi["stats_weekly_used"] = "{0}: đã dùng {1}%";
+            vi["stats_no_history"] = "Đang thu thập mẫu... Mở HUD vài phút để vẽ lịch sử.";
+            vi["stats_close"] = "Quay lại Quota";
+            vi["update_badge"] = "↑ {0}";
+            vi["update_none"] = "Đang ở bản mới nhất (v{0})";
+            vi["lbl_3p_weekly"] = "Claude/GPT Tuần";
+            vi["lbl_3p_5h"] = "Claude/GPT 5h";
+            vi["menu_show_3p"] = "Antigravity 3P (Claude/GPT)";
             map["vi"] = vi;
 
             // 中文 (简体)
@@ -424,6 +496,38 @@ namespace AIQuotaHUD
             zh["menu_exit"] = "退出";
             zh["tray_no_data"] = "AI Quota HUD（暂无数据）";
             zh["setup_pill"] = "● AI Quota · 待配置";
+            zh["eta_left"] = "约剩 {0}";
+            zh["alert_low_title"] = "{0} 配额偏低 ({1}%)";
+            zh["alert_low_body"] = "{0} 仅剩 {1}%。";
+            zh["alert_low_switch"] = "建议切换至 {0}（剩余 {1}%）。";
+            zh["alert_reset_title"] = "{0} 配额已重置！";
+            zh["alert_reset_body"] = "{0} 已恢复至 {1}% — 可继续编码。";
+            zh["menu_alerts"] = "智能提醒（偏低与重置）";
+            zh["menu_alert_threshold"] = "提醒阈值";
+            zh["menu_ghost_mode"] = "幽灵模式（鼠标穿透 · Ctrl+Shift+G）";
+            zh["menu_sparklines"] = "迷你趋势图";
+            zh["menu_mobile_hud"] = "手机/平板副屏 (QR)...";
+            zh["menu_history_stats"] = "7 天本地用量统计";
+            zh["menu_check_updates"] = "检查更新";
+            zh["menu_update_available"] = "发现新版本: {0}";
+            zh["qr_title"] = "手机 / 平板副屏 HUD";
+            zh["qr_subtitle"] = "同一 Wi-Fi 下使用手机扫码：";
+            zh["qr_hint"] = "在 Safari/Chrome 打开 → 添加到主屏幕即可作为桌面看板。";
+            zh["qr_copy_url"] = "复制链接";
+            zh["qr_copied"] = "已复制！";
+            zh["qr_server_on"] = "局域网服务：运行中";
+            zh["qr_server_off"] = "局域网服务：已停止";
+            zh["qr_close"] = "关闭";
+            zh["stats_title"] = "7 天本地用量统计";
+            zh["stats_peak_hour"] = "高频编码时段：{0}:00";
+            zh["stats_weekly_used"] = "{0}：已消耗 {1}%";
+            zh["stats_no_history"] = "正在记录样本... 保持运行即可生成历史曲线。";
+            zh["stats_close"] = "返回配额";
+            zh["update_badge"] = "↑ {0}";
+            zh["update_none"] = "已是最新版 (v{0})";
+            zh["lbl_3p_weekly"] = "Claude/GPT 每周";
+            zh["lbl_3p_5h"] = "Claude/GPT 5h";
+            zh["menu_show_3p"] = "Antigravity 3P (Claude/GPT)";
             map["zh"] = zh;
 
             // 日本語
@@ -506,6 +610,38 @@ namespace AIQuotaHUD
             ja["menu_exit"] = "終了";
             ja["tray_no_data"] = "AI Quota HUD（データなし）";
             ja["setup_pill"] = "● AI Quota · 設定";
+            ja["eta_left"] = "残り約 {0}";
+            ja["alert_low_title"] = "{0} 残量低下 ({1}%)";
+            ja["alert_low_body"] = "{0} の残量が {1}% です。";
+            ja["alert_low_switch"] = "{0} へ切替推奨（残り {1}%）。";
+            ja["alert_reset_title"] = "{0} リセット完了！";
+            ja["alert_reset_body"] = "{0} が {1}% に回復しました。";
+            ja["menu_alerts"] = "スマート通知（低下・回復）";
+            ja["menu_alert_threshold"] = "通知しきい値";
+            ja["menu_ghost_mode"] = "ゴーストモード（透過クリック · Ctrl+Shift+G）";
+            ja["menu_sparklines"] = "スパークライン表示";
+            ja["menu_mobile_hud"] = "スマホ・タブレット連携 (QR)...";
+            ja["menu_history_stats"] = "7日間の使用統計";
+            ja["menu_check_updates"] = "アップデート確認";
+            ja["menu_update_available"] = "新バージョンあり: {0}";
+            ja["qr_title"] = "モバイル副画面 HUD";
+            ja["qr_subtitle"] = "同じ Wi-Fi で QR コードをスキャン：";
+            ja["qr_hint"] = "Safari/Chrome で開きホーム画面に追加すると常時表示できます。";
+            ja["qr_copy_url"] = "URL をコピー";
+            ja["qr_copied"] = "コピー済み！";
+            ja["qr_server_on"] = "LAN サーバー：稼働中";
+            ja["qr_server_off"] = "LAN サーバー：停止中";
+            ja["qr_close"] = "閉じる";
+            ja["stats_title"] = "7日間のローカル統計";
+            ja["stats_peak_hour"] = "ピーク時間帯: {0}:00";
+            ja["stats_weekly_used"] = "{0}: {1}% 消費";
+            ja["stats_no_history"] = "履歴を収集中... しばらく起動すると表示されます。";
+            ja["stats_close"] = "クォータに戻る";
+            ja["update_badge"] = "↑ {0}";
+            ja["update_none"] = "最新版です (v{0})";
+            ja["lbl_3p_weekly"] = "Claude/GPT 週間";
+            ja["lbl_3p_5h"] = "Claude/GPT 5h";
+            ja["menu_show_3p"] = "Antigravity 3P (Claude/GPT)";
             map["ja"] = ja;
 
             // 한국어
@@ -589,6 +725,38 @@ namespace AIQuotaHUD
             ko["menu_exit"] = "종료";
             ko["tray_no_data"] = "AI Quota HUD (데이터 없음)";
             ko["setup_pill"] = "● AI Quota · 설정";
+            ko["eta_left"] = "약 {0} 남음";
+            ko["alert_low_title"] = "{0} 할당량 부족 ({1}%)";
+            ko["alert_low_body"] = "{0} 잔량이 {1}%입니다.";
+            ko["alert_low_switch"] = "{0}({1}% 남음)으로 전환하세요.";
+            ko["alert_reset_title"] = "{0} 할당량 초기화!";
+            ko["alert_reset_body"] = "{0}이(가) {1}%로 회복되었습니다.";
+            ko["menu_alerts"] = "스마트 알림 (부족 및 초기화)";
+            ko["menu_alert_threshold"] = "알림 임계값";
+            ko["menu_ghost_mode"] = "고스트 모드 (클릭 통과 · Ctrl+Shift+G)";
+            ko["menu_sparklines"] = "인라인 스파크라인";
+            ko["menu_mobile_hud"] = "모바일 보조 화면 (QR)...";
+            ko["menu_history_stats"] = "7일 사용 통계";
+            ko["menu_check_updates"] = "업데이트 확인";
+            ko["menu_update_available"] = "새 버전 있음: {0}";
+            ko["qr_title"] = "모바일 보조 HUD";
+            ko["qr_subtitle"] = "같은 Wi-Fi에서 QR 코드를 스캔하세요:";
+            ko["qr_hint"] = "Safari/Chrome에서 열고 홈 화면에 추가해 보조 모니터로 쓰세요.";
+            ko["qr_copy_url"] = "URL 복사";
+            ko["qr_copied"] = "복사됨!";
+            ko["qr_server_on"] = "LAN 서버: 실행 중";
+            ko["qr_server_off"] = "LAN 서버: 중지됨";
+            ko["qr_close"] = "닫기";
+            ko["stats_title"] = "7일 로컬 사용 통계";
+            ko["stats_peak_hour"] = "피크 코딩 시간: {0}:00";
+            ko["stats_weekly_used"] = "{0}: {1}% 사용";
+            ko["stats_no_history"] = "샘플 수집 중... 실행을 유지하면 기록이 표시됩니다.";
+            ko["stats_close"] = "할당량으로 돌아가기";
+            ko["update_badge"] = "↑ {0}";
+            ko["update_none"] = "최신 버전입니다 (v{0})";
+            ko["lbl_3p_weekly"] = "Claude/GPT 주간";
+            ko["lbl_3p_5h"] = "Claude/GPT 5h";
+            ko["menu_show_3p"] = "Antigravity 3P (Claude/GPT)";
             map["ko"] = ko;
 
             // Español
@@ -671,6 +839,38 @@ namespace AIQuotaHUD
             es["menu_exit"] = "Salir";
             es["tray_no_data"] = "AI Quota HUD (Sin datos)";
             es["setup_pill"] = "● AI Quota · Config";
+            es["eta_left"] = "~{0} rest.";
+            es["alert_low_title"] = "{0} cuota baja ({1}%)";
+            es["alert_low_body"] = "{0} bajó al {1}%.";
+            es["alert_low_switch"] = "Cambia a {0} ({1}% rest.).";
+            es["alert_reset_title"] = "¡Cuota de {0} reiniciada!";
+            es["alert_reset_body"] = "{0} volvió al {1}% — listo para programar.";
+            es["menu_alerts"] = "Alertas inteligentes (Bajo y Reinicio)";
+            es["menu_alert_threshold"] = "Umbral de alerta";
+            es["menu_ghost_mode"] = "Modo fantasma (Clic a través · Ctrl+Shift+G)";
+            es["menu_sparklines"] = "Mini gráficos Sparkline";
+            es["menu_mobile_hud"] = "HUD móvil / tablet (QR)...";
+            es["menu_history_stats"] = "Historial de 7 días";
+            es["menu_check_updates"] = "Buscar actualizaciones";
+            es["menu_update_available"] = "Actualización disponible: {0}";
+            es["qr_title"] = "HUD Compañero Móvil";
+            es["qr_subtitle"] = "Escanea el QR en tu teléfono (mismo Wi-Fi):";
+            es["qr_hint"] = "Ábrelo en Safari/Chrome → Añadir a pantalla de inicio.";
+            es["qr_copy_url"] = "Copiar URL";
+            es["qr_copied"] = "¡Copiado!";
+            es["qr_server_on"] = "Servidor LAN: Activo";
+            es["qr_server_off"] = "Servidor LAN: Detenido";
+            es["qr_close"] = "Cerrar";
+            es["stats_title"] = "Estadísticas locales (7 días)";
+            es["stats_peak_hour"] = "Hora pico: {0}:00";
+            es["stats_weekly_used"] = "{0}: {1}% consumido";
+            es["stats_no_history"] = "Recopilando muestras... Mantén el HUD abierto.";
+            es["stats_close"] = "Volver a Cuota";
+            es["update_badge"] = "↑ {0}";
+            es["update_none"] = "Al día (v{0})";
+            es["lbl_3p_weekly"] = "Claude/GPT Semanal";
+            es["lbl_3p_5h"] = "Claude/GPT 5h";
+            es["menu_show_3p"] = "Antigravity 3P (Claude/GPT)";
             map["es"] = es;
 
             // Français
@@ -753,6 +953,38 @@ namespace AIQuotaHUD
             fr["menu_exit"] = "Quitter";
             fr["tray_no_data"] = "AI Quota HUD (Aucune donnée)";
             fr["setup_pill"] = "● AI Quota · Config";
+            fr["eta_left"] = "~{0} rest.";
+            fr["alert_low_title"] = "Quota {0} faible ({1}%)";
+            fr["alert_low_body"] = "{0} est descendu à {1}%.";
+            fr["alert_low_switch"] = "Passez à {0} ({1}% rest.).";
+            fr["alert_reset_title"] = "Quota {0} réinitialisé !";
+            fr["alert_reset_body"] = "{0} est revenu à {1}% — prêt à coder.";
+            fr["menu_alerts"] = "Alertes intelligentes (Faible & Réinit.)";
+            fr["menu_alert_threshold"] = "Seuil d'alerte";
+            fr["menu_ghost_mode"] = "Mode fantôme (Clic traversant · Ctrl+Shift+G)";
+            fr["menu_sparklines"] = "Mini courbes Sparkline";
+            fr["menu_mobile_hud"] = "HUD mobile / tablette (QR)...";
+            fr["menu_history_stats"] = "Historique 7 jours";
+            fr["menu_check_updates"] = "Vérifier les mises à jour";
+            fr["menu_update_available"] = "Mise à jour dispo : {0}";
+            fr["qr_title"] = "HUD Compagnon Mobile";
+            fr["qr_subtitle"] = "Scannez le QR sur mobile (même Wi-Fi) :";
+            fr["qr_hint"] = "Ouvrez dans Safari/Chrome → Ajouter à l'écran d'accueil.";
+            fr["qr_copy_url"] = "Copier l'URL";
+            fr["qr_copied"] = "Copié !";
+            fr["qr_server_on"] = "Serveur LAN : Actif";
+            fr["qr_server_off"] = "Serveur LAN : Arrêté";
+            fr["qr_close"] = "Fermer";
+            fr["stats_title"] = "Stats locales sur 7 jours";
+            fr["stats_peak_hour"] = "Heure de pointe : {0}h00";
+            fr["stats_weekly_used"] = "{0} : {1}% consommé";
+            fr["stats_no_history"] = "Collecte en cours... Gardez le HUD actif.";
+            fr["stats_close"] = "Retour aux quotas";
+            fr["update_badge"] = "↑ {0}";
+            fr["update_none"] = "À jour (v{0})";
+            fr["lbl_3p_weekly"] = "Claude/GPT Hebdo";
+            fr["lbl_3p_5h"] = "Claude/GPT 5h";
+            fr["menu_show_3p"] = "Antigravity 3P (Claude/GPT)";
             map["fr"] = fr;
 
             return map;
