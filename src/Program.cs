@@ -462,6 +462,39 @@ namespace AIQuotaHUD
             }
             catch (Exception ex) { failed++; lines.Add("FAIL: Claude OAuth usage parser: " + ex.Message); }
 
+            // 21. Claude zero-login local JSONL session tracker
+            try
+            {
+                DateTime nowUtc = DateTime.UtcNow;
+                string ts1 = nowUtc.AddHours(-1).ToString("yyyy-MM-ddTHH:mm:ssZ");
+                string ts2 = nowUtc.AddMinutes(-15).ToString("yyyy-MM-ddTHH:mm:ssZ");
+                string sampleJsonl =
+                    "{\"type\":\"user\",\"timestamp\":\"" + ts1 + "\"}\n" +
+                    "{\"type\":\"assistant\",\"timestamp\":\"" + ts1 + "\",\"message\":{\"id\":\"m1\",\"model\":\"claude-opus-4\",\"usage\":{\"input_tokens\":100,\"output_tokens\":20000,\"cache_creation_input_tokens\":5000,\"cache_read_input_tokens\":100000}}}\n" +
+                    "{\"type\":\"assistant\",\"timestamp\":\"" + ts1 + "\",\"message\":{\"id\":\"m1\",\"model\":\"claude-opus-4\",\"usage\":{\"input_tokens\":100,\"output_tokens\":20000,\"cache_creation_input_tokens\":5000,\"cache_read_input_tokens\":100000}}}\n" +
+                    "{\"type\":\"assistant\",\"timestamp\":\"" + ts2 + "\",\"message\":{\"id\":\"m2\",\"model\":\"claude-opus-4\",\"usage\":{\"input_tokens\":50,\"output_tokens\":25000,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":200000}}}\n";
+
+                HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+                List<ClaudeParser.ClaudeTurnRecord> turns = new List<ClaudeParser.ClaudeTurnRecord>();
+                using (StringReader sr = new StringReader(sampleJsonl))
+                {
+                    ClaudeParser.CollectTurnsFromJsonlStream(sr, nowUtc.AddDays(-7), seen, turns);
+                }
+
+                ProviderSnapshot localCld = ClaudeParser.BuildLocalSessionSnapshot(turns, nowUtc, "claude_pro");
+                bool ok = turns.Count == 2 &&
+                          localCld.Status == ProviderStatus.Ok &&
+                          localCld.Source == "local-est" &&
+                          localCld.Plan == "Pro (Local)" &&
+                          localCld.Buckets.Count == 2 &&
+                          localCld.Buckets[0].Percent > 0 && localCld.Buckets[0].Percent < 100 &&
+                          localCld.Buckets[0].ExtraNote.IndexOf("(est.)") >= 0 &&
+                          localCld.Buckets[0].ResetTimeUtc.HasValue;
+                if (ok) { passed++; lines.Add("PASS: Claude zero-login local JSONL tracker"); }
+                else { failed++; lines.Add("FAIL: Claude zero-login local JSONL tracker"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: Claude zero-login local JSONL: " + ex.Message); }
+
             lines.Add(string.Format("SUMMARY: passed={0}, failed={1}", passed, failed));
             WriteReportSafe(reportPath, lines);
             return failed == 0 ? 0 : 1;
