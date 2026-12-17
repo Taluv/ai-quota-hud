@@ -6,6 +6,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +23,13 @@ from .models import (
     get_claude_bridge_script_path,
     get_claude_cache_path,
 )
-from .parsers import parse_antigravity, parse_claude_statusline, parse_codex_jsonl_lines
+from .parsers import (
+    parse_antigravity,
+    parse_claude_oauth_usage,
+    parse_claude_statusline,
+    parse_codex_jsonl_lines,
+    parse_codex_wham_usage,
+)
 
 POSIX_CLAUDE_BRIDGE_CONTENT = """#!/usr/bin/env bash
 set -u
@@ -249,18 +256,89 @@ class ClaudeProvider:
         except Exception:
             return False
 
+    @classmethod
+    def _try_fetch_oauth_usage(cls, oauth_cache_path: Path) -> Optional[ProviderSnapshot]:
+        cred_path = cls._claude_dir() / ".credentials.json"
+        if not cred_path.is_file():
+            return None
+        try:
+            cred = json.loads(cred_path.read_text(encoding="utf-8", errors="replace"))
+            oauth = cred.get("claudeAiOauth") or {}
+            token = (oauth.get("accessToken") or oauth.get("access_token") or "").strip()
+            sub_type = str(oauth.get("subscriptionType") or oauth.get("rateLimitTier") or "").strip()
+            if not token:
+                return None
+        except Exception:
+            return None
+
+        now = datetime.now(timezone.utc)
+        if oauth_cache_path.is_file():
+            try:
+                mtime = datetime.fromtimestamp(oauth_cache_path.stat().st_mtime, tz=timezone.utc)
+                if (now - mtime).total_seconds() <= 180:
+                    snap = parse_claude_oauth_usage(
+                        oauth_cache_path.read_text(encoding="utf-8", errors="replace"),
+                        fetched_at_utc=mtime,
+                        subscription_type=sub_type,
+                    )
+                    if snap.status == ProviderStatus.OK and snap.buckets:
+                        return snap
+            except Exception:
+                pass
+
+        try:
+            req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage")
+            req.add_header("Authorization", f"Bearer {token}")
+            req.add_header("anthropic-beta", "oauth-2025-04-20")
+            req.add_header("User-Agent", "claude-code/2.1.347")
+            req.add_header("Accept", "application/json")
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+            snap = parse_claude_oauth_usage(body, fetched_at_utc=now, subscription_type=sub_type)
+            if snap.status == ProviderStatus.OK and snap.buckets:
+                try:
+                    oauth_cache_path.parent.mkdir(parents=True, exist_ok=True)
+                    oauth_cache_path.write_text(body, encoding="utf-8")
+                except Exception:
+                    pass
+                return snap
+        except Exception:
+            if oauth_cache_path.is_file():
+                try:
+                    mtime = datetime.fromtimestamp(oauth_cache_path.stat().st_mtime, tz=timezone.utc)
+                    if (now - mtime).total_seconds() <= 1800:
+                        snap = parse_claude_oauth_usage(
+                            oauth_cache_path.read_text(encoding="utf-8", errors="replace"),
+                            fetched_at_utc=mtime,
+                            subscription_type=sub_type,
+                        )
+                        if snap.status == ProviderStatus.OK and snap.buckets:
+                            return snap
+                except Exception:
+                    pass
+        return None
+
     def fetch(self, settings: Optional[AppSettings] = None) -> ProviderSnapshot:
         cache_path = get_claude_cache_path()
+        parsed_statusline: Optional[ProviderSnapshot] = None
         if cache_path.is_file():
             try:
                 mtime = datetime.fromtimestamp(cache_path.stat().st_mtime, tz=timezone.utc)
                 raw = cache_path.read_text(encoding="utf-8", errors="replace")
                 if raw.strip():
-                    parsed = parse_claude_statusline(raw, fetched_at_utc=mtime)
-                    if parsed.status in (ProviderStatus.OK, ProviderStatus.WAITING_FOR_DATA):
-                        return parsed
+                    parsed_statusline = parse_claude_statusline(raw, fetched_at_utc=mtime)
+                    age = (datetime.now(timezone.utc) - mtime).total_seconds()
+                    if parsed_statusline.status == ProviderStatus.OK and age <= 300:
+                        return parsed_statusline
             except Exception:
                 pass
+
+        oauth_snap = self._try_fetch_oauth_usage(cache_path.parent / "claude_oauth_cache.json")
+        if oauth_snap is not None and oauth_snap.status == ProviderStatus.OK and oauth_snap.buckets:
+            return oauth_snap
+
+        if parsed_statusline is not None and parsed_statusline.status in (ProviderStatus.OK, ProviderStatus.WAITING_FOR_DATA):
+            return parsed_statusline
 
         if not self.is_installed():
             snap = ProviderSnapshot.create_default(ProviderId.CLAUDE)
@@ -338,7 +416,38 @@ class CodexProvider:
             return True
         return shutil.which("codex") is not None
 
+    def _try_fetch_wham_usage_api(self) -> Optional[ProviderSnapshot]:
+        auth_path = self._get_codex_dir() / "auth.json"
+        if not auth_path.is_file():
+            return None
+        try:
+            auth = json.loads(auth_path.read_text(encoding="utf-8", errors="replace"))
+            tokens = auth.get("tokens") or {}
+            token = (tokens.get("access_token") or "").strip()
+            account_id = (tokens.get("account_id") or "").strip()
+            if not token:
+                return None
+
+            req = urllib.request.Request("https://chatgpt.com/backend-api/wham/usage")
+            req.add_header("Authorization", f"Bearer {token}")
+            if account_id:
+                req.add_header("ChatGPT-Account-Id", account_id)
+            req.add_header("User-Agent", "codex_cli_rs/0.0.0")
+            req.add_header("Accept", "application/json")
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+            snap = parse_codex_wham_usage(body, fetched_at_utc=datetime.now(timezone.utc))
+            if snap.status == ProviderStatus.OK and snap.buckets:
+                return snap
+        except Exception:
+            pass
+        return None
+
     def fetch(self, settings: Optional[AppSettings] = None) -> ProviderSnapshot:
+        live_snap = self._try_fetch_wham_usage_api()
+        if live_snap is not None and live_snap.status == ProviderStatus.OK and live_snap.buckets:
+            return live_snap
+
         sessions_dir = self._get_codex_dir() / "sessions"
         if sessions_dir.is_dir():
             try:

@@ -206,6 +206,7 @@ namespace AIQuotaHUD
             en["btn_install_agy"] = "Install agy";
             en["btn_login_agy"] = "Sign in agy";
             en["btn_connect_claude"] = "Connect Claude";
+            en["btn_login_claude"] = "Login Claude";
             en["btn_retry"] = "Retry";
 
             en["reset_due"] = "Reset due";
@@ -229,7 +230,7 @@ namespace AIQuotaHUD
             en["msg_agy_read_fail"] = "Could not read quota from agy.";
             en["msg_claude_not_installed"] = "Claude Code not detected on this machine.";
             en["msg_claude_needs_setup"] = "Claude Code statusLine not connected yet.";
-            en["msg_claude_waiting"] = "Bridge connected — send 1 chat turn in Claude Code.";
+            en["msg_claude_waiting"] = "Using Claude Desktop? Click 'Login Claude' once, or chat in Claude CLI.";
             en["msg_claude_first_turn"] = "Claude connected — quota appears after first turn.";
             en["msg_claude_wait_limits"] = "Claude connected — waiting for rate_limits.";
             en["msg_claude_invalid"] = "Invalid Claude statusLine payload.";
@@ -327,6 +328,7 @@ namespace AIQuotaHUD
             vi["btn_install_agy"] = "Cài agy";
             vi["btn_login_agy"] = "Đăng nhập agy";
             vi["btn_connect_claude"] = "Kết nối Claude";
+            vi["btn_login_claude"] = "Đăng nhập Claude";
             vi["btn_retry"] = "Thử lại";
 
             vi["reset_due"] = "Đã đến hạn reset";
@@ -350,7 +352,7 @@ namespace AIQuotaHUD
             vi["msg_agy_read_fail"] = "Không đọc được quota từ agy.";
             vi["msg_claude_not_installed"] = "Chưa phát hiện Claude Code trên máy.";
             vi["msg_claude_needs_setup"] = "Chưa nối statusLine của Claude Code.";
-            vi["msg_claude_waiting"] = "Đã nối bridge — chat 1 lượt trong Claude Code để hiện quota.";
+            vi["msg_claude_waiting"] = "Dùng Claude Desktop? Bấm 'Đăng nhập Claude' (1 lần), hoặc chat trong CLI.";
             vi["msg_claude_first_turn"] = "Đã kết nối Claude — sẽ hiện quota sau lượt chat đầu tiên.";
             vi["msg_claude_wait_limits"] = "Đã kết nối Claude — đang chờ dữ liệu rate_limits.";
             vi["msg_claude_invalid"] = "Dữ liệu Claude statusLine không hợp lệ.";
@@ -445,6 +447,7 @@ namespace AIQuotaHUD
             zh["btn_install_agy"] = "安装 agy";
             zh["btn_login_agy"] = "登录 agy";
             zh["btn_connect_claude"] = "连接 Claude";
+            zh["btn_login_claude"] = "登录 Claude";
             zh["btn_retry"] = "重试";
             zh["reset_due"] = "已到重置时间";
             zh["reset_in"] = "{0}后重置";
@@ -559,6 +562,7 @@ namespace AIQuotaHUD
             ja["btn_install_agy"] = "agy 導入";
             ja["btn_login_agy"] = "agy ログイン";
             ja["btn_connect_claude"] = "Claude 連携";
+            ja["btn_login_claude"] = "Claude ログイン";
             ja["btn_retry"] = "再試行";
             ja["reset_due"] = "リセット時刻到達";
             ja["reset_in"] = "あと {0} でリセット";
@@ -673,6 +677,7 @@ namespace AIQuotaHUD
             ko["btn_install_agy"] = "agy 설치";
             ko["btn_login_agy"] = "agy 로그인";
             ko["btn_connect_claude"] = "Claude 연결";
+            ko["btn_login_claude"] = "Claude 로그인";
             ko["btn_retry"] = "다시 시도";
             ko["reset_due"] = "초기화 시간 도래";
             ko["reset_in"] = "{0} 후 초기화";
@@ -788,6 +793,7 @@ namespace AIQuotaHUD
             es["btn_install_agy"] = "Instalar agy";
             es["btn_login_agy"] = "Iniciar agy";
             es["btn_connect_claude"] = "Conectar Claude";
+            es["btn_login_claude"] = "Iniciar Claude";
             es["btn_retry"] = "Reintentar";
             es["reset_due"] = "Reinicio pendiente";
             es["reset_in"] = "Se reinicia en {0}";
@@ -902,6 +908,7 @@ namespace AIQuotaHUD
             fr["btn_install_agy"] = "Installer agy";
             fr["btn_login_agy"] = "Connexion agy";
             fr["btn_connect_claude"] = "Connecter Claude";
+            fr["btn_login_claude"] = "Connexion Claude";
             fr["btn_retry"] = "Réessayer";
             fr["reset_due"] = "Réinitialisation due";
             fr["reset_in"] = "Réinit. dans {0}";

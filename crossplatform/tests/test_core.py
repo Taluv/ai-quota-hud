@@ -17,8 +17,10 @@ from ai_quota_hud.companion_server import CompanionServer  # noqa: E402
 from ai_quota_hud.models import AppSettings, MultiQuotaSnapshot, ProviderId, ProviderSnapshot, ProviderStatus, QuotaBucket  # noqa: E402
 from ai_quota_hud.parsers import (  # noqa: E402
     parse_antigravity,
+    parse_claude_oauth_usage,
     parse_claude_statusline,
     parse_codex_jsonl_lines,
+    parse_codex_wham_usage,
 )
 from ai_quota_hud.providers import ClaudeProvider, CodexProvider  # noqa: E402
 from ai_quota_hud.qr_code import encode_qr  # noqa: E402
@@ -370,6 +372,51 @@ class TestCore(unittest.TestCase):
             QuotaBucket(id="gemini-weekly", window="7d", remaining_fraction=0.60),
         ]
         self.assertEqual([b.id for b in agy.get_compact_buckets()], ["gemini-weekly", "gemini-5h"])
+
+    def test_codex_wham_api_and_expired_reset(self) -> None:
+        wham = json.dumps(
+            {
+                "plan_type": "team",
+                "rate_limit": {
+                    "primary_window": {"used_percent": 10, "limit_window_seconds": 18000, "reset_at": 4099680000},
+                    "secondary_window": {"used_percent": 16, "limit_window_seconds": 604800, "reset_at": 4099766400},
+                },
+            }
+        )
+        snap = parse_codex_wham_usage(wham)
+        self.assertEqual(snap.status, ProviderStatus.OK)
+        self.assertEqual(snap.plan, "team")
+        self.assertEqual([b.percent for b in snap.buckets], [90, 84])
+
+        expired_line = json.dumps(
+            {
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "rate_limits": {
+                        "limit_id": "codex",
+                        "primary": {"used_percent": 66.0, "window_minutes": 300, "resets_at": 1000000000},
+                        "secondary": {"used_percent": 12.0, "window_minutes": 10080, "resets_at": 4099852800},
+                    },
+                },
+            }
+        )
+        snap2 = parse_codex_jsonl_lines([expired_line])
+        self.assertEqual([b.percent for b in snap2.buckets], [100, 88])
+
+    def test_claude_oauth_usage_parser(self) -> None:
+        raw = json.dumps(
+            {
+                "five_hour": {"utilization": 33.0, "resets_at": "2099-04-11T07:00:00Z"},
+                "seven_day": {"utilization": 13.0, "resets_at": "2099-04-17T00:59:59Z"},
+                "extra_usage": {"is_enabled": False, "utilization": None},
+            }
+        )
+        snap = parse_claude_oauth_usage(raw, subscription_type="max")
+        self.assertEqual(snap.status, ProviderStatus.OK)
+        self.assertEqual(snap.source, "oauth")
+        self.assertEqual(snap.plan, "max")
+        self.assertEqual([b.percent for b in snap.buckets], [67, 87])
 
 
 if __name__ == "__main__":

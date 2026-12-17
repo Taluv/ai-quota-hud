@@ -550,6 +550,46 @@ namespace AIQuotaHUD
             return snapshot;
         }
 
+        public static ProviderSnapshot ParseOAuthUsageJson(string json, DateTime fetchedAtUtc, string subscriptionType)
+        {
+            ProviderSnapshot snapshot = ProviderSnapshot.CreateDefault(ProviderId.Claude);
+            snapshot.Source = "oauth";
+            snapshot.FetchedAtUtc = fetchedAtUtc;
+            snapshot.Plan = subscriptionType ?? string.Empty;
+
+            Dictionary<string, object> root = JsonHelpers.TryDeserializeObject(json);
+            if (root == null)
+            {
+                snapshot.Status = ProviderStatus.Error;
+                snapshot.MessageKey = "msg_claude_invalid";
+                snapshot.Message = I18n.T("msg_claude_invalid");
+                return snapshot;
+            }
+
+            ParseClaudeBucket(root, "five_hour", "Claude 5h", "5h", snapshot, false);
+            ParseClaudeBucket(root, "seven_day", "Claude Weekly", "7d", snapshot, false);
+            ParseClaudeBucket(root, "seven_day_sonnet", "Sonnet Weekly", "7d", snapshot, false);
+            ParseClaudeBucket(root, "seven_day_opus", "Opus Weekly", "7d", snapshot, false);
+
+            Dictionary<string, object> extraDict = JsonHelpers.GetObject(root, "extra_usage") as Dictionary<string, object>;
+            if (extraDict != null && JsonHelpers.GetBool(extraDict, "is_enabled"))
+            {
+                ParseClaudeBucket(root, "extra_usage", "Extra Usage", "spend", snapshot, true);
+            }
+
+            if (snapshot.Buckets.Count > 0)
+            {
+                snapshot.Status = ProviderStatus.Ok;
+            }
+            else
+            {
+                snapshot.Status = ProviderStatus.WaitingForData;
+                snapshot.MessageKey = "msg_claude_wait_limits";
+                snapshot.Message = I18n.T("msg_claude_wait_limits");
+            }
+            return snapshot;
+        }
+
         private static void ParseClaudeBucket(
             Dictionary<string, object> rateLimits,
             string key,
@@ -566,7 +606,7 @@ namespace AIQuotaHUD
             double remPct;
             double remFracDirect;
 
-            if (JsonHelpers.TryGetDouble(bDict, out usedPct, "used_percentage", "used_percent"))
+            if (JsonHelpers.TryGetDouble(bDict, out usedPct, "used_percentage", "used_percent", "utilization"))
             {
                 remainingFraction = 1.0 - (usedPct / 100.0);
             }
@@ -590,12 +630,18 @@ namespace AIQuotaHUD
             bucket.RemainingFraction = remainingFraction;
             bucket.ResetTimeUtc = JsonHelpers.ParseTimestamp(JsonHelpers.GetObject(bDict, "resets_at", "reset_time"));
 
+            if (bucket.ResetTimeUtc.HasValue && bucket.ResetTimeUtc.Value <= DateTime.UtcNow)
+            {
+                bucket.RemainingFraction = 1.0;
+                bucket.ResetTimeUtc = null;
+            }
+
             if (isSpendLimit)
             {
                 double usedUsd;
                 double limitUsd;
-                if (JsonHelpers.TryGetDouble(bDict, out usedUsd, "used_usd") &&
-                    JsonHelpers.TryGetDouble(bDict, out limitUsd, "limit_usd"))
+                if (JsonHelpers.TryGetDouble(bDict, out usedUsd, "used_usd", "used_credits") &&
+                    JsonHelpers.TryGetDouble(bDict, out limitUsd, "limit_usd", "monthly_limit"))
                 {
                     bucket.ExtraNote = string.Format("${0:F2} / ${1:F2}", usedUsd, limitUsd);
                 }
@@ -607,6 +653,52 @@ namespace AIQuotaHUD
 
     public static class CodexParser
     {
+        public static ProviderSnapshot ParseWhamUsageJson(string json, DateTime fetchedAtUtc)
+        {
+            ProviderSnapshot snapshot = ProviderSnapshot.CreateDefault(ProviderId.Codex);
+            snapshot.Source = "codex-api";
+            snapshot.FetchedAtUtc = fetchedAtUtc;
+
+            Dictionary<string, object> root = JsonHelpers.TryDeserializeObject(json);
+            if (root == null)
+            {
+                snapshot.Status = ProviderStatus.WaitingForData;
+                snapshot.MessageKey = "msg_codex_no_limits";
+                snapshot.Message = I18n.T("msg_codex_no_limits");
+                return snapshot;
+            }
+
+            string planType = JsonHelpers.GetString(root, "plan_type", "limit_id");
+            if (!string.IsNullOrEmpty(planType))
+            {
+                snapshot.Plan = planType;
+            }
+
+            Dictionary<string, object> rateLimit = JsonHelpers.GetObject(root, "rate_limit", "rate_limits") as Dictionary<string, object>;
+            if (rateLimit != null)
+            {
+                ParseCodexWindow(rateLimit, "primary_window", "primary", snapshot);
+                ParseCodexWindow(rateLimit, "secondary_window", "secondary", snapshot);
+                if (snapshot.Buckets.Count == 0)
+                {
+                    ParseCodexWindow(rateLimit, "primary", "primary", snapshot);
+                    ParseCodexWindow(rateLimit, "secondary", "secondary", snapshot);
+                }
+            }
+
+            if (snapshot.Buckets.Count > 0)
+            {
+                snapshot.Status = ProviderStatus.Ok;
+            }
+            else
+            {
+                snapshot.Status = ProviderStatus.WaitingForData;
+                snapshot.MessageKey = "msg_codex_no_limits";
+                snapshot.Message = I18n.T("msg_codex_no_limits");
+            }
+            return snapshot;
+        }
+
         public static ProviderSnapshot ParseSessionJsonlLines(string[] lines, DateTime fileWriteUtc)
         {
             ProviderSnapshot snapshot = ProviderSnapshot.CreateDefault(ProviderId.Codex);
@@ -648,8 +740,8 @@ namespace AIQuotaHUD
                     snapshot.Plan = limitId;
                 }
 
-                ParseCodexWindow(rateLimits, "primary", snapshot);
-                ParseCodexWindow(rateLimits, "secondary", snapshot);
+                ParseCodexWindow(rateLimits, "primary", "primary", snapshot);
+                ParseCodexWindow(rateLimits, "secondary", "secondary", snapshot);
 
                 if (snapshot.Buckets.Count > 0)
                 {
@@ -664,9 +756,9 @@ namespace AIQuotaHUD
             return snapshot;
         }
 
-        private static void ParseCodexWindow(Dictionary<string, object> rateLimits, string key, ProviderSnapshot snapshot)
+        private static void ParseCodexWindow(Dictionary<string, object> rateLimits, string jsonKey, string bucketId, ProviderSnapshot snapshot)
         {
-            Dictionary<string, object> win = JsonHelpers.GetObject(rateLimits, key) as Dictionary<string, object>;
+            Dictionary<string, object> win = JsonHelpers.GetObject(rateLimits, jsonKey) as Dictionary<string, object>;
             if (win == null) return;
 
             double usedPct;
@@ -692,7 +784,14 @@ namespace AIQuotaHUD
             }
 
             long windowMinutes = 0;
-            JsonHelpers.TryGetLong(win, out windowMinutes, "window_minutes");
+            if (!JsonHelpers.TryGetLong(win, out windowMinutes, "window_minutes"))
+            {
+                long windowSeconds = 0;
+                if (JsonHelpers.TryGetLong(win, out windowSeconds, "limit_window_seconds") && windowSeconds > 0)
+                {
+                    windowMinutes = windowSeconds / 60;
+                }
+            }
 
             string label;
             string windowTag;
@@ -714,16 +813,32 @@ namespace AIQuotaHUD
             }
             else
             {
-                label = string.Equals(key, "secondary", StringComparison.OrdinalIgnoreCase) ? "Codex Weekly" : "Codex 5h";
-                windowTag = string.Equals(key, "secondary", StringComparison.OrdinalIgnoreCase) ? "7d" : "5h";
+                bool isSec = string.Equals(bucketId, "secondary", StringComparison.OrdinalIgnoreCase);
+                label = isSec ? "Codex Weekly" : "Codex 5h";
+                windowTag = isSec ? "7d" : "5h";
             }
 
             QuotaBucket bucket = new QuotaBucket();
-            bucket.Id = key;
+            bucket.Id = bucketId;
             bucket.DisplayName = label;
             bucket.Window = windowTag;
             bucket.RemainingFraction = remainingFraction;
-            bucket.ResetTimeUtc = JsonHelpers.ParseTimestamp(JsonHelpers.GetObject(win, "resets_at", "reset_time"));
+            bucket.ResetTimeUtc = JsonHelpers.ParseTimestamp(JsonHelpers.GetObject(win, "resets_at", "reset_at", "reset_time"));
+
+            if (!bucket.ResetTimeUtc.HasValue)
+            {
+                long resetAfterSec = 0;
+                if (JsonHelpers.TryGetLong(win, out resetAfterSec, "reset_after_seconds") && resetAfterSec > 0)
+                {
+                    bucket.ResetTimeUtc = DateTime.UtcNow.AddSeconds((double)resetAfterSec);
+                }
+            }
+
+            if (bucket.ResetTimeUtc.HasValue && bucket.ResetTimeUtc.Value <= DateTime.UtcNow)
+            {
+                bucket.RemainingFraction = 1.0;
+                bucket.ResetTimeUtc = null;
+            }
 
             JsonHelpers.AddBucketIfUnique(snapshot, bucket);
         }

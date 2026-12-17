@@ -50,6 +50,11 @@ $ArgsList = @(
     "/out:$OutExe"
 )
 
+$IconPath = Join-Path $RootDir "packaging\msix\Assets\AIQuotaHUD.ico"
+if (Test-Path $IconPath) {
+    $ArgsList += "/win32icon:$IconPath"
+}
+
 foreach ($r in $Refs) {
     if (-not (Test-Path $r)) {
         throw "Missing reference assembly: $r"

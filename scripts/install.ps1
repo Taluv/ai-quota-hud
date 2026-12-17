@@ -33,6 +33,7 @@ Write-Host "Downloading AI Quota HUD ($VersionTag)..." -ForegroundColor Cyan
 $TempPath = "$ExePath.download"
 Invoke-WebRequest -Uri $DownloadUrl -OutFile $TempPath -UseBasicParsing
 Move-Item -Path $TempPath -Destination $ExePath -Force
+Unblock-File -Path $ExePath -ErrorAction SilentlyContinue
 
 # Create Start Menu shortcut
 $StartMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\AI Quota HUD.lnk"

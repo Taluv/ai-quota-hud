@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -342,6 +343,10 @@ namespace AIQuotaHUD
 
     public class ClaudeProvider : IQuotaProvider
     {
+        private const int StatusLineFreshSeconds = 300;
+        private const int OAuthCacheFreshSeconds = 180;
+        private const int OAuthCacheStaleFallbackSeconds = 1800;
+
         public ProviderId Id
         {
             get { return ProviderId.Claude; }
@@ -358,11 +363,97 @@ namespace AIQuotaHUD
             return Path.Combine(GetClaudeDir(), "settings.json");
         }
 
+        private static string GetCredentialsPath()
+        {
+            return Path.Combine(GetClaudeDir(), ".credentials.json");
+        }
+
+        public static string FindClaudeExecutable()
+        {
+            string onPath = CliHelpers.FindOnPath("claude.exe", "claude.cmd", "claude");
+            if (!string.IsNullOrEmpty(onPath)) return onPath;
+
+            try
+            {
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                string bundledRoot = Path.Combine(appData, @"Claude\claude-code");
+                if (Directory.Exists(bundledRoot))
+                {
+                    string[] exes = Directory.GetFiles(bundledRoot, "claude.exe", SearchOption.AllDirectories);
+                    if (exes.Length > 0)
+                    {
+                        Array.Sort(exes, delegate(string a, string b)
+                        {
+                            return File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a));
+                        });
+                        return exes[0];
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return string.Empty;
+        }
+
+        public static bool HasOAuthCredentials()
+        {
+            string token;
+            string subType;
+            return TryReadOAuthToken(out token, out subType);
+        }
+
+        private static bool TryReadOAuthToken(out string accessToken, out string subscriptionType)
+        {
+            accessToken = string.Empty;
+            subscriptionType = string.Empty;
+            try
+            {
+                string credPath = GetCredentialsPath();
+                if (!File.Exists(credPath)) return false;
+
+                string raw = CliHelpers.ReadAllTextShared(credPath);
+                Dictionary<string, object> root = JsonHelpers.TryDeserializeObject(raw);
+                if (root == null) return false;
+
+                Dictionary<string, object> oauth = JsonHelpers.GetObject(root, "claudeAiOauth") as Dictionary<string, object>;
+                if (oauth == null) return false;
+
+                accessToken = JsonHelpers.GetString(oauth, "accessToken", "access_token");
+                subscriptionType = JsonHelpers.GetString(oauth, "subscriptionType", "rateLimitTier");
+                return !string.IsNullOrEmpty(accessToken);
+            }
+            catch
+            {
+                accessToken = string.Empty;
+                subscriptionType = string.Empty;
+                return false;
+            }
+        }
+
+        public static void LaunchOAuthLoginTerminal()
+        {
+            try
+            {
+                string exe = FindClaudeExecutable();
+                if (string.IsNullOrEmpty(exe)) exe = "claude";
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = "powershell.exe";
+                psi.Arguments = string.Format(
+                    "-NoExit -Command \"& '{0}' auth login; Write-Host '`nSau khi dang nhap thanh cong, quay lai AI Quota HUD va bam Thu lai.' -ForegroundColor Cyan\"",
+                    exe.Replace("'", "''"));
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            }
+            catch
+            {
+            }
+        }
+
         public static bool IsInstalled()
         {
             if (Directory.Exists(GetClaudeDir())) return true;
-            string exe = CliHelpers.FindOnPath("claude.exe", "claude.cmd", "claude");
-            return !string.IsNullOrEmpty(exe);
+            return !string.IsNullOrEmpty(FindClaudeExecutable());
         }
 
         public static bool IsBridgeConfigured()
@@ -380,28 +471,132 @@ namespace AIQuotaHUD
             }
         }
 
-        public ProviderSnapshot Fetch(AppSettings settings)
+        private static ProviderSnapshot TryFetchOAuthUsage()
         {
-            string cachePath = AppSettings.GetClaudeCachePath();
-            if (File.Exists(cachePath))
+            string accessToken;
+            string subscriptionType;
+            if (!TryReadOAuthToken(out accessToken, out subscriptionType))
+            {
+                return null;
+            }
+
+            string oauthCachePath = AppSettings.GetClaudeOAuthCachePath();
+            if (File.Exists(oauthCachePath))
             {
                 try
                 {
-                    DateTime mtime = File.GetLastWriteTimeUtc(cachePath);
-                    string json = CliHelpers.ReadAllTextShared(cachePath);
-                    if (!string.IsNullOrWhiteSpace(json))
+                    DateTime mtime = File.GetLastWriteTimeUtc(oauthCachePath);
+                    if ((DateTime.UtcNow - mtime).TotalSeconds <= OAuthCacheFreshSeconds)
                     {
-                        ProviderSnapshot parsed = ClaudeParser.ParseStatusLineJson(json, mtime);
-                        if (parsed.Status == ProviderStatus.Ok || parsed.Status == ProviderStatus.WaitingForData)
+                        string cachedJson = CliHelpers.ReadAllTextShared(oauthCachePath);
+                        ProviderSnapshot cachedSnap = ClaudeParser.ParseOAuthUsageJson(cachedJson, mtime, subscriptionType);
+                        if (cachedSnap.Status == ProviderStatus.Ok && cachedSnap.Buckets.Count > 0)
                         {
-                            return parsed;
+                            return cachedSnap;
                         }
                     }
                 }
                 catch
                 {
-                    // Fall through to status checks
                 }
+            }
+
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.anthropic.com/api/oauth/usage");
+                req.Method = "GET";
+                req.Timeout = 8000;
+                req.ReadWriteTimeout = 8000;
+                req.UserAgent = "claude-code/2.1.347";
+                req.Accept = "application/json";
+                req.Headers["Authorization"] = "Bearer " + accessToken;
+                req.Headers["anthropic-beta"] = "oauth-2025-04-20";
+
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream s = resp.GetResponseStream())
+                using (StreamReader reader = new StreamReader(s, Encoding.UTF8))
+                {
+                    string body = reader.ReadToEnd();
+                    ProviderSnapshot liveSnap = ClaudeParser.ParseOAuthUsageJson(body, DateTime.UtcNow, subscriptionType);
+                    if (liveSnap.Status == ProviderStatus.Ok && liveSnap.Buckets.Count > 0)
+                    {
+                        try
+                        {
+                            string dir = Path.GetDirectoryName(oauthCachePath);
+                            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                            File.WriteAllText(oauthCachePath, body, Encoding.UTF8);
+                        }
+                        catch
+                        {
+                        }
+                        return liveSnap;
+                    }
+                }
+            }
+            catch
+            {
+                // Network error or 429 throttle: fall back to stale cache if reasonably recent
+                if (File.Exists(oauthCachePath))
+                {
+                    try
+                    {
+                        DateTime mtime = File.GetLastWriteTimeUtc(oauthCachePath);
+                        if ((DateTime.UtcNow - mtime).TotalSeconds <= OAuthCacheStaleFallbackSeconds)
+                        {
+                            string cachedJson = CliHelpers.ReadAllTextShared(oauthCachePath);
+                            ProviderSnapshot fallbackSnap = ClaudeParser.ParseOAuthUsageJson(cachedJson, mtime, subscriptionType);
+                            if (fallbackSnap.Status == ProviderStatus.Ok && fallbackSnap.Buckets.Count > 0)
+                            {
+                                return fallbackSnap;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            return null;
+        }
+
+        public ProviderSnapshot Fetch(AppSettings settings)
+        {
+            string cachePath = AppSettings.GetClaudeCachePath();
+            ProviderSnapshot statuslineParsed = null;
+            double statuslineAgeSeconds = double.MaxValue;
+
+            if (File.Exists(cachePath))
+            {
+                try
+                {
+                    DateTime mtime = File.GetLastWriteTimeUtc(cachePath);
+                    statuslineAgeSeconds = (DateTime.UtcNow - mtime).TotalSeconds;
+                    string json = CliHelpers.ReadAllTextShared(cachePath);
+                    if (!string.IsNullOrWhiteSpace(json))
+                    {
+                        statuslineParsed = ClaudeParser.ParseStatusLineJson(json, mtime);
+                        if (statuslineParsed.Status == ProviderStatus.Ok && statuslineAgeSeconds <= StatusLineFreshSeconds)
+                        {
+                            return statuslineParsed;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Fall through to OAuth & status checks
+                }
+            }
+
+            ProviderSnapshot oauthSnap = TryFetchOAuthUsage();
+            if (oauthSnap != null && oauthSnap.Status == ProviderStatus.Ok && oauthSnap.Buckets.Count > 0)
+            {
+                return oauthSnap;
+            }
+
+            if (statuslineParsed != null && (statuslineParsed.Status == ProviderStatus.Ok || statuslineParsed.Status == ProviderStatus.WaitingForData))
+            {
+                return statuslineParsed;
             }
 
             if (!IsInstalled())
@@ -538,8 +733,64 @@ namespace AIQuotaHUD
             return !string.IsNullOrEmpty(exe);
         }
 
+        private static ProviderSnapshot TryFetchWhamUsageApi()
+        {
+            try
+            {
+                string authPath = Path.Combine(GetCodexDir(), "auth.json");
+                if (!File.Exists(authPath)) return null;
+
+                string rawAuth = CliHelpers.ReadAllTextShared(authPath);
+                Dictionary<string, object> authObj = JsonHelpers.TryDeserializeObject(rawAuth);
+                if (authObj == null) return null;
+
+                Dictionary<string, object> tokens = JsonHelpers.GetObject(authObj, "tokens") as Dictionary<string, object>;
+                if (tokens == null) return null;
+
+                string accessToken = JsonHelpers.GetString(tokens, "access_token");
+                if (string.IsNullOrEmpty(accessToken)) return null;
+                string accountId = JsonHelpers.GetString(tokens, "account_id");
+
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://chatgpt.com/backend-api/wham/usage");
+                req.Method = "GET";
+                req.Timeout = 8000;
+                req.ReadWriteTimeout = 8000;
+                req.UserAgent = "codex_cli_rs/0.0.0";
+                req.Accept = "application/json";
+                req.Headers["Authorization"] = "Bearer " + accessToken;
+                if (!string.IsNullOrEmpty(accountId))
+                {
+                    req.Headers["ChatGPT-Account-Id"] = accountId;
+                }
+
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream s = resp.GetResponseStream())
+                using (StreamReader reader = new StreamReader(s, Encoding.UTF8))
+                {
+                    string body = reader.ReadToEnd();
+                    ProviderSnapshot liveSnap = CodexParser.ParseWhamUsageJson(body, DateTime.UtcNow);
+                    if (liveSnap.Status == ProviderStatus.Ok && liveSnap.Buckets.Count > 0)
+                    {
+                        return liveSnap;
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to local session JSONL logs
+            }
+            return null;
+        }
+
         public ProviderSnapshot Fetch(AppSettings settings)
         {
+            ProviderSnapshot liveApi = TryFetchWhamUsageApi();
+            if (liveApi != null && liveApi.Status == ProviderStatus.Ok && liveApi.Buckets.Count > 0)
+            {
+                return liveApi;
+            }
+
             string sessionsDir = GetSessionsDir();
             if (Directory.Exists(sessionsDir))
             {

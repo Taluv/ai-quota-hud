@@ -12,7 +12,7 @@ from typing import List, Optional
 
 from . import i18n
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 
 class ProviderId(str, Enum):

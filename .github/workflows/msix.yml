@@ -1,0 +1,100 @@
+name: Build Microsoft Store MSIX
+
+on:
+  workflow_dispatch:
+    inputs:
+      identity_name:
+        description: "Microsoft Store Package/Identity/Name (from Partner Center)"
+        required: false
+        default: "Taluv.AIQuotaHUD"
+      publisher:
+        description: "Microsoft Store Package/Identity/Publisher CN (from Partner Center)"
+        required: false
+        default: "CN=Taluv"
+      publisher_display_name:
+        description: "Publisher Display Name (from Partner Center)"
+        required: false
+        default: "Taluv"
+      version:
+        description: "4-part MSIX version (e.g. 1.2.1.0)"
+        required: false
+        default: "1.2.1.0"
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-msix:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Windows executable
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+      - name: Run Windows self-test
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "win-self-test.txt"
+          $p = Start-Process -FilePath ".\dist\AIQuotaHUD.exe" -ArgumentList "--self-test", $report -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+
+      - name: Resolve MSIX metadata and build .msix package
+        shell: pwsh
+        env:
+          VAR_IDENTITY: ${{ vars.MSIX_IDENTITY_NAME }}
+          VAR_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          VAR_PUB_DISPLAY: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+          INPUT_IDENTITY: ${{ github.event.inputs.identity_name }}
+          INPUT_PUBLISHER: ${{ github.event.inputs.publisher }}
+          INPUT_PUB_DISPLAY: ${{ github.event.inputs.publisher_display_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          $identity = if ($env:INPUT_IDENTITY) { $env:INPUT_IDENTITY } elseif ($env:VAR_IDENTITY) { $env:VAR_IDENTITY } else { "Taluv.AIQuotaHUD" }
+          $publisher = if ($env:INPUT_PUBLISHER) { $env:INPUT_PUBLISHER } elseif ($env:VAR_PUBLISHER) { $env:VAR_PUBLISHER } else { "CN=Taluv" }
+          $pubDisplay = if ($env:INPUT_PUB_DISPLAY) { $env:INPUT_PUB_DISPLAY } elseif ($env:VAR_PUB_DISPLAY) { $env:VAR_PUB_DISPLAY } else { "Taluv" }
+
+          $version = if ($env:INPUT_VERSION) {
+            $env:INPUT_VERSION
+          } elseif ("${{ github.ref_name }}" -match "^v(\d+\.\d+\.\d+)$") {
+            "$($Matches[1]).0"
+          } else {
+            "1.2.1.0"
+          }
+
+          Write-Host "Building MSIX with Identity=$identity Publisher=$publisher Version=$version"
+          powershell -ExecutionPolicy Bypass -File .\packaging\msix\build-msix.ps1 `
+            -SkipBuild `
+            -IdentityName $identity `
+            -Publisher $publisher `
+            -PublisherDisplayName $pubDisplay `
+            -Version $version
+
+      - name: Verify MSIX archive contents
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $msixPath = Resolve-Path ".\dist\AIQuotaHUD-store-x64.msix"
+          $item = Get-Item $msixPath
+          if ($item.Length -le 0) { throw "MSIX package is empty." }
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($msixPath)
+          try {
+            $names = $zip.Entries | ForEach-Object { $_.FullName }
+            if ($names -notcontains "AIQuotaHUD.exe") { throw "AIQuotaHUD.exe missing from MSIX." }
+            if ($names -notcontains "AppxManifest.xml") { throw "AppxManifest.xml missing from MSIX." }
+            Write-Host "Verified MSIX ($($item.Length) bytes) containing $($names.Count) entries."
+          }
+          finally {
+            $zip.Dispose()
+          }
+
+      - name: Upload MSIX & Store Icon artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-quota-hud-msix-x64
+          path: |
+            dist/AIQuotaHUD-store-x64.msix
+            packaging/msix/Assets/StoreIcon-300x300.png

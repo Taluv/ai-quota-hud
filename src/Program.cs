@@ -384,6 +384,84 @@ namespace AIQuotaHUD
             }
             catch (Exception ex) { failed++; lines.Add("FAIL: Antigravity 3P labels: " + ex.Message); }
 
+            // 17. MSIX package detection is safe in standalone mode
+            try
+            {
+                bool isMsix = AppSettings.IsRunningAsMsix();
+                if (!isMsix) { passed++; lines.Add("PASS: MSIX package detection (standalone)"); }
+                else { failed++; lines.Add("FAIL: MSIX package detection (expected false in standalone)"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: MSIX package detection: " + ex.Message); }
+
+            // 18. Startup command path extraction, StartupApproved parsing & MOTW unblock safety
+            try
+            {
+                string extracted = AppSettings.ExtractExecutablePath("\"C:\\Users\\dev\\Downloads\\AIQuotaHUD.exe\" --minimized");
+                bool okBytes = AppSettings.IsStartupApprovedBytesEnabled(new byte[] { 2, 0, 0, 0 }) &&
+                               !AppSettings.IsStartupApprovedBytesEnabled(new byte[] { 3, 0, 0, 0 });
+                bool missingUnblock = AppSettings.UnblockZoneIdentifier(Path.Combine(Path.GetTempPath(), "nonexistent_" + Guid.NewGuid().ToString("N") + ".exe"));
+                if (extracted == "C:\\Users\\dev\\Downloads\\AIQuotaHUD.exe" && okBytes && !missingUnblock)
+                {
+                    passed++;
+                    lines.Add("PASS: Startup path parser, StartupApproved & UnblockZoneIdentifier");
+                }
+                else
+                {
+                    failed++;
+                    lines.Add("FAIL: Startup helpers verification");
+                }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: Startup helpers: " + ex.Message); }
+
+            // 19. Codex live wham/usage API parser + expired window reset to 100%
+            try
+            {
+                string whamJson = @"{
+                    ""plan_type"": ""team"",
+                    ""rate_limit"": {
+                        ""primary_window"": { ""used_percent"": 10, ""limit_window_seconds"": 18000, ""reset_after_seconds"": 7800, ""reset_at"": 4099680000 },
+                        ""secondary_window"": { ""used_percent"": 16, ""limit_window_seconds"": 604800, ""reset_after_seconds"": 510000, ""reset_at"": 4099766400 }
+                    }
+                }";
+                ProviderSnapshot whamSnap = CodexParser.ParseWhamUsageJson(whamJson, DateTime.UtcNow);
+                string[] expiredLines = new string[]
+                {
+                    @"{""type"":""event_msg"",""payload"":{""type"":""token_count"",""rate_limits"":{""limit_id"":""codex"",""primary"":{""used_percent"":66.0,""window_minutes"":300,""resets_at"":1000000000},""secondary"":{""used_percent"":12.0,""window_minutes"":10080,""resets_at"":4099852800}}}}"
+                };
+                ProviderSnapshot expiredSnap = CodexParser.ParseSessionJsonlLines(expiredLines, DateTime.UtcNow);
+                bool ok = whamSnap.Status == ProviderStatus.Ok &&
+                          whamSnap.Plan == "team" &&
+                          whamSnap.Buckets.Count == 2 &&
+                          whamSnap.Buckets[0].Percent == 90 &&
+                          whamSnap.Buckets[1].Percent == 84 &&
+                          expiredSnap.Status == ProviderStatus.Ok &&
+                          expiredSnap.Buckets[0].Percent == 100 &&
+                          expiredSnap.Buckets[1].Percent == 88;
+                if (ok) { passed++; lines.Add("PASS: Codex wham usage & expired window auto-reset"); }
+                else { failed++; lines.Add("FAIL: Codex wham usage & expired window auto-reset"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: Codex wham/expired: " + ex.Message); }
+
+            // 20. Claude OAuth /api/oauth/usage JSON parser
+            try
+            {
+                string oauthJson = @"{
+                    ""five_hour"": { ""utilization"": 33.0, ""resets_at"": ""2099-04-11T07:00:00Z"" },
+                    ""seven_day"": { ""utilization"": 13.0, ""resets_at"": ""2099-04-17T00:59:59Z"" },
+                    ""extra_usage"": { ""is_enabled"": false, ""utilization"": null }
+                }";
+                ProviderSnapshot cldOauth = ClaudeParser.ParseOAuthUsageJson(oauthJson, DateTime.UtcNow, "max");
+                bool ok = cldOauth.Status == ProviderStatus.Ok &&
+                          cldOauth.Plan == "max" &&
+                          cldOauth.Source == "oauth" &&
+                          cldOauth.Buckets.Count == 2 &&
+                          cldOauth.Buckets[0].Percent == 67 &&
+                          cldOauth.Buckets[1].Percent == 87;
+                if (ok) { passed++; lines.Add("PASS: Claude OAuth usage parser"); }
+                else { failed++; lines.Add("FAIL: Claude OAuth usage parser"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: Claude OAuth usage parser: " + ex.Message); }
+
             lines.Add(string.Format("SUMMARY: passed={0}, failed={1}", passed, failed));
             WriteReportSafe(reportPath, lines);
             return failed == 0 ? 0 : 1;
@@ -1449,6 +1527,11 @@ namespace AIQuotaHUD
             I18n.SetLanguage(_settings.Language);
             _lastMenuLanguage = I18n.CurrentLanguage;
 
+            if (!AppSettings.IsRunningAsMsix() && AppSettings.IsStartupEnabled())
+            {
+                AppSettings.EnsureStartupUnblocked();
+            }
+
             _history = new HistoryStore(AppSettings.GetHistoryPath());
             _alerts = new AlertEngine();
             _companion = new CompanionServer();
@@ -1491,7 +1574,7 @@ namespace AIQuotaHUD
             _uiTickTimer.Start();
 
             TriggerRefreshAsync();
-            if (_settings.CheckUpdates)
+            if (_settings.CheckUpdates && !AppSettings.IsRunningAsMsix())
             {
                 TriggerUpdateCheck(false);
             }
@@ -1575,10 +1658,17 @@ namespace AIQuotaHUD
             _trayStartupItem = new Forms.ToolStripMenuItem(I18n.T("menu_startup"));
             _trayStartupItem.Click += delegate
             {
-                bool next = !AppSettings.IsStartupEnabled();
-                string exePath = Assembly.GetExecutingAssembly().Location;
-                AppSettings.SetStartupEnabled(next, exePath);
-                SyncTrayMenuChecks();
+                if (AppSettings.IsRunningAsMsix())
+                {
+                    AppSettings.OpenWindowsStartupSettings();
+                }
+                else
+                {
+                    bool next = !AppSettings.IsStartupEnabled();
+                    string exePath = Assembly.GetExecutingAssembly().Location;
+                    AppSettings.SetStartupEnabled(next, exePath);
+                    SyncTrayMenuChecks();
+                }
             };
             menu.Items.Add(_trayStartupItem);
 
@@ -1621,22 +1711,29 @@ namespace AIQuotaHUD
             mobileItem.Click += delegate { _hud.ShowMobileQrDialog(); };
             menu.Items.Add(mobileItem);
 
-            _trayUpdateItem = new Forms.ToolStripMenuItem(
-                (_updateInfo != null && _updateInfo.UpdateAvailable)
-                    ? I18n.Tf("menu_update_available", _updateInfo.LatestVersion)
-                    : I18n.T("menu_check_updates"));
-            _trayUpdateItem.Click += delegate
+            if (!AppSettings.IsRunningAsMsix())
             {
-                if (_updateInfo != null && _updateInfo.UpdateAvailable)
+                _trayUpdateItem = new Forms.ToolStripMenuItem(
+                    (_updateInfo != null && _updateInfo.UpdateAvailable)
+                        ? I18n.Tf("menu_update_available", _updateInfo.LatestVersion)
+                        : I18n.T("menu_check_updates"));
+                _trayUpdateItem.Click += delegate
                 {
-                    _hud.OpenUpdatePage();
-                }
-                else
-                {
-                    TriggerUpdateCheck(true);
-                }
-            };
-            menu.Items.Add(_trayUpdateItem);
+                    if (_updateInfo != null && _updateInfo.UpdateAvailable)
+                    {
+                        _hud.OpenUpdatePage();
+                    }
+                    else
+                    {
+                        TriggerUpdateCheck(true);
+                    }
+                };
+                menu.Items.Add(_trayUpdateItem);
+            }
+            else
+            {
+                _trayUpdateItem = null;
+            }
 
             menu.Items.Add(new Forms.ToolStripSeparator());
 
@@ -1671,7 +1768,7 @@ namespace AIQuotaHUD
             if (_trayCompactItem != null) _trayCompactItem.Checked = _settings.CompactMode;
             if (_trayOnlyAiItem != null) _trayOnlyAiItem.Checked = _settings.OnlyShowWhenAiAppRunning;
             if (_trayDemoItem != null) _trayDemoItem.Checked = _settings.DemoMode;
-            if (_trayStartupItem != null) _trayStartupItem.Checked = AppSettings.IsStartupEnabled();
+            if (_trayStartupItem != null && !AppSettings.IsRunningAsMsix()) _trayStartupItem.Checked = AppSettings.IsStartupEnabled();
             if (_trayAlertsItem != null) _trayAlertsItem.Checked = _settings.EnableAlerts;
             if (_trayGhostItem != null) _trayGhostItem.Checked = _settings.ClickThroughMode;
             if (_traySparkItem != null) _traySparkItem.Checked = _settings.ShowSparklines;

@@ -1,11 +1,11 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Lightweight always-on-top corner HUD for Antigravity, Claude Code & Codex CLI quotas",
   "homepage": "https://github.com/Taluv/ai-quota-hud",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Taluv/ai-quota-hud/releases/download/v1.2.0/AIQuotaHUD-windows-x64.exe",
+      "url": "https://github.com/Taluv/ai-quota-hud/releases/download/v1.2.1/AIQuotaHUD-windows-x64.exe",
       "bin": [
         [
           "AIQuotaHUD-windows-x64.exe",

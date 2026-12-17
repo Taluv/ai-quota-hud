@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
 PackageIdentifier: Taluv.AIQuotaHUD
-PackageVersion: 1.2.0
+PackageVersion: 1.2.1
 PackageLocale: en-US
 Publisher: Taluv
 PublisherUrl: https://github.com/Taluv
@@ -19,7 +19,7 @@ Tags:
 Installers:
   - Architecture: x64
     InstallerType: portable
-    InstallerUrl: https://github.com/Taluv/ai-quota-hud/releases/download/v1.2.0/AIQuotaHUD-windows-x64.exe
+    InstallerUrl: https://github.com/Taluv/ai-quota-hud/releases/download/v1.2.1/AIQuotaHUD-windows-x64.exe
     Commands:
       - ai-quota-hud
 ManifestType: singleton

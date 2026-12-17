@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
@@ -550,8 +553,9 @@ namespace AIQuotaHUD
 
     public class AppSettings
     {
-        public const string AppVersion = "1.2.0";
+        public const string AppVersion = "1.2.1";
         private const string RunRegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string StartupApprovedRunKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
         private const string RunValueName = "AIQuotaHUD";
 
         private string _corner;
@@ -794,6 +798,11 @@ namespace AIQuotaHUD
             return Path.Combine(GetAppDataDirectory(), "claude_quota.json");
         }
 
+        public static string GetClaudeOAuthCachePath()
+        {
+            return Path.Combine(GetAppDataDirectory(), "claude_oauth_cache.json");
+        }
+
         public static string GetClaudeBridgeScriptPath()
         {
             return Path.Combine(GetAppDataDirectory(), "statusline-claude.ps1");
@@ -852,6 +861,111 @@ namespace AIQuotaHUD
             }
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern int GetCurrentPackageFullName(ref int packageFullNameLength, StringBuilder packageFullName);
+
+        private static bool? _isMsixCached;
+
+        public static bool IsRunningAsMsix()
+        {
+            if (_isMsixCached.HasValue)
+            {
+                return _isMsixCached.Value;
+            }
+            bool detected = false;
+            try
+            {
+                int length = 0;
+                int rc = GetCurrentPackageFullName(ref length, null);
+                // 0 = ERROR_SUCCESS, 122 = ERROR_INSUFFICIENT_BUFFER, 15700 = APPMODEL_ERROR_NO_PACKAGE
+                detected = (rc == 0 || rc == 122);
+            }
+            catch
+            {
+                detected = false;
+            }
+            _isMsixCached = detected;
+            return detected;
+        }
+
+        public static void OpenWindowsStartupSettings()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("ms-settings:startupapps") { UseShellExecute = true });
+            }
+            catch
+            {
+            }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DeleteFileW(string lpFileName);
+
+        public static bool UnblockZoneIdentifier(string filePath)
+        {
+            if (string.IsNullOrEmpty(filePath)) return false;
+            try
+            {
+                return DeleteFileW(filePath + ":Zone.Identifier");
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static string ExtractExecutablePath(string commandLine)
+        {
+            if (string.IsNullOrEmpty(commandLine)) return string.Empty;
+            string s = commandLine.Trim();
+            if (s.Length == 0) return string.Empty;
+            if (s[0] == '"')
+            {
+                int closeIdx = s.IndexOf('"', 1);
+                if (closeIdx > 1)
+                {
+                    return s.Substring(1, closeIdx - 1);
+                }
+                return s.Trim('"');
+            }
+            if (File.Exists(s)) return s;
+            int exeIdx = s.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+            if (exeIdx >= 0)
+            {
+                return s.Substring(0, exeIdx + 4);
+            }
+            int spIdx = s.IndexOf(' ');
+            return spIdx > 0 ? s.Substring(0, spIdx) : s;
+        }
+
+        public static bool IsStartupApprovedBytesEnabled(byte[] data)
+        {
+            if (data == null || data.Length == 0) return true;
+            return (data[0] & 1) == 0;
+        }
+
+        public static void EnsureStartupUnblocked()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunRegistryKey, false))
+                {
+                    if (key == null) return;
+                    object val = key.GetValue(RunValueName);
+                    string exePath = ExtractExecutablePath(val != null ? val.ToString() : string.Empty);
+                    if (!string.IsNullOrEmpty(exePath) && File.Exists(exePath))
+                    {
+                        UnblockZoneIdentifier(exePath);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
         public static bool IsStartupEnabled()
         {
             try
@@ -860,8 +974,25 @@ namespace AIQuotaHUD
                 {
                     if (key == null) return false;
                     object val = key.GetValue(RunValueName);
-                    return val != null && !string.IsNullOrEmpty(val.ToString());
+                    string exePath = ExtractExecutablePath(val != null ? val.ToString() : string.Empty);
+                    if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
+                    {
+                        return false;
+                    }
                 }
+
+                using (RegistryKey approvedKey = Registry.CurrentUser.OpenSubKey(StartupApprovedRunKey, false))
+                {
+                    if (approvedKey != null)
+                    {
+                        byte[] data = approvedKey.GetValue(RunValueName) as byte[];
+                        if (!IsStartupApprovedBytesEnabled(data))
+                        {
+                            return false;
+                        }
+                    }
+                }
+                return true;
             }
             catch
             {
@@ -873,11 +1004,12 @@ namespace AIQuotaHUD
         {
             try
             {
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunRegistryKey, true))
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunRegistryKey))
                 {
                     if (key == null) return false;
                     if (enable)
                     {
+                        UnblockZoneIdentifier(executablePath);
                         string quoted = string.Format("\"{0}\"", executablePath);
                         key.SetValue(RunValueName, quoted);
                     }
@@ -888,8 +1020,37 @@ namespace AIQuotaHUD
                             key.DeleteValue(RunValueName, false);
                         }
                     }
-                    return true;
                 }
+
+                try
+                {
+                    if (enable)
+                    {
+                        using (RegistryKey approvedKey = Registry.CurrentUser.CreateSubKey(StartupApprovedRunKey))
+                        {
+                            if (approvedKey != null)
+                            {
+                                byte[] enabledBytes = new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+                                approvedKey.SetValue(RunValueName, enabledBytes, RegistryValueKind.Binary);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        using (RegistryKey approvedKey = Registry.CurrentUser.OpenSubKey(StartupApprovedRunKey, true))
+                        {
+                            if (approvedKey != null && approvedKey.GetValue(RunValueName) != null)
+                            {
+                                approvedKey.DeleteValue(RunValueName, false);
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Non-fatal if StartupApproved subkey is unavailable
+                }
+                return true;
             }
             catch
             {

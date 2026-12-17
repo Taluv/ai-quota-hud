@@ -908,6 +908,17 @@ namespace AIQuotaHUD
                     };
                     actions.Children.Add(connectBtn);
                 }
+
+                if (!ClaudeProvider.HasOAuthCredentials() && !string.IsNullOrEmpty(ClaudeProvider.FindClaudeExecutable()))
+                {
+                    Button loginClaudeBtn = CreatePillActionButton(I18n.T("btn_login_claude"), "#F59E0B", "#0F172A");
+                    loginClaudeBtn.Margin = new Thickness(actions.Children.Count > 0 ? 5 : 0, 0, 0, 0);
+                    loginClaudeBtn.Click += delegate
+                    {
+                        ClaudeProvider.LaunchOAuthLoginTerminal();
+                    };
+                    actions.Children.Add(loginClaudeBtn);
+                }
             }
 
             Button retryBtn = CreatePillActionButton(I18n.T("btn_retry"), "#22FFFFFF", "#E2E8F0");
@@ -1483,18 +1494,26 @@ namespace AIQuotaHUD
             };
             menu.Items.Add(demoItem);
 
+            bool isMsix = AppSettings.IsRunningAsMsix();
             MenuItem startupItem = new MenuItem
             {
                 Header = I18n.T("menu_startup"),
-                IsCheckable = true,
-                IsChecked = AppSettings.IsStartupEnabled()
+                IsCheckable = !isMsix,
+                IsChecked = !isMsix && AppSettings.IsStartupEnabled()
             };
             startupItem.Click += delegate
             {
-                bool next = !AppSettings.IsStartupEnabled();
-                string exePath = Assembly.GetExecutingAssembly().Location;
-                AppSettings.SetStartupEnabled(next, exePath);
-                RaiseSettingsChanged();
+                if (AppSettings.IsRunningAsMsix())
+                {
+                    AppSettings.OpenWindowsStartupSettings();
+                }
+                else
+                {
+                    bool next = !AppSettings.IsStartupEnabled();
+                    string exePath = Assembly.GetExecutingAssembly().Location;
+                    AppSettings.SetStartupEnabled(next, exePath);
+                    RaiseSettingsChanged();
+                }
             };
             menu.Items.Add(startupItem);
 
@@ -1563,25 +1582,28 @@ namespace AIQuotaHUD
             mobileItem.Click += delegate { ShowMobileQrDialog(); };
             menu.Items.Add(mobileItem);
 
-            MenuItem updateItem = new MenuItem
+            if (!AppSettings.IsRunningAsMsix())
             {
-                Header = (_updateInfo != null && _updateInfo.UpdateAvailable)
-                    ? I18n.Tf("menu_update_available", _updateInfo.LatestVersion)
-                    : I18n.T("menu_check_updates")
-            };
-            updateItem.Click += delegate
-            {
-                if (_updateInfo != null && _updateInfo.UpdateAvailable)
+                MenuItem updateItem = new MenuItem
                 {
-                    OpenUpdatePage();
-                }
-                else
+                    Header = (_updateInfo != null && _updateInfo.UpdateAvailable)
+                        ? I18n.Tf("menu_update_available", _updateInfo.LatestVersion)
+                        : I18n.T("menu_check_updates")
+                };
+                updateItem.Click += delegate
                 {
-                    Action handler = CheckUpdateRequested;
-                    if (handler != null) handler();
-                }
-            };
-            menu.Items.Add(updateItem);
+                    if (_updateInfo != null && _updateInfo.UpdateAvailable)
+                    {
+                        OpenUpdatePage();
+                    }
+                    else
+                    {
+                        Action handler = CheckUpdateRequested;
+                        if (handler != null) handler();
+                    }
+                };
+                menu.Items.Add(updateItem);
+            }
 
             menu.Items.Add(new Separator());
 

@@ -333,6 +333,45 @@ def parse_claude_statusline(raw_json: str, fetched_at_utc: Optional[datetime] = 
     return snap
 
 
+def parse_claude_oauth_usage(
+    raw_json: str,
+    fetched_at_utc: Optional[datetime] = None,
+    subscription_type: str = "",
+) -> ProviderSnapshot:
+    snap = ProviderSnapshot.create_default(ProviderId.CLAUDE)
+    snap.source = "oauth"
+    snap.fetched_at_utc = fetched_at_utc or datetime.now(timezone.utc)
+    if subscription_type:
+        snap.plan = subscription_type
+
+    root = _try_deserialize_dict(raw_json)
+    if root is None:
+        snap.status = ProviderStatus.ERROR
+        snap.message_key = "msg_claude_invalid"
+        snap.message = i18n.t("msg_claude_invalid")
+        return snap
+
+    for key, label, win, is_spend in (
+        ("five_hour", "Claude 5h", "5h", False),
+        ("seven_day", "Claude Weekly", "7d", False),
+        ("seven_day_sonnet", "Sonnet Weekly", "7d", False),
+        ("seven_day_opus", "Opus Weekly", "7d", False),
+    ):
+        _parse_claude_bucket(root, key, label, win, snap, is_spend)
+
+    extra = _get_ci(root, "extra_usage")
+    if isinstance(extra, dict) and bool(_get_ci(extra, "is_enabled")):
+        _parse_claude_bucket(root, "extra_usage", "Extra Usage", "spend", snap, True)
+
+    if snap.buckets:
+        snap.status = ProviderStatus.OK
+    else:
+        snap.status = ProviderStatus.WAITING_FOR_DATA
+        snap.message_key = "msg_claude_wait_limits"
+        snap.message = i18n.t("msg_claude_wait_limits")
+    return snap
+
+
 def _parse_claude_bucket(
     rate_limits: Dict[str, Any],
     key: str,
@@ -345,7 +384,7 @@ def _parse_claude_bucket(
     if not isinstance(b_dict, dict):
         return
 
-    used_pct = _try_float(b_dict, "used_percentage", "used_percent")
+    used_pct = _try_float(b_dict, "used_percentage", "used_percent", "utilization")
     rem_pct = _try_float(b_dict, "remaining_percentage", "remaining_percent")
     rem_frac = _try_float(b_dict, "remaining_fraction", "remainingFraction")
 
@@ -358,10 +397,15 @@ def _parse_claude_bucket(
     else:
         return
 
+    reset_dt = parse_timestamp(_get_ci(b_dict, "resets_at", "reset_time"))
+    if reset_dt is not None and reset_dt <= datetime.now(timezone.utc):
+        fraction = 1.0
+        reset_dt = None
+
     extra_note = ""
     if is_spend:
-        used_usd = _try_float(b_dict, "used_usd")
-        limit_usd = _try_float(b_dict, "limit_usd")
+        used_usd = _try_float(b_dict, "used_usd", "used_credits")
+        limit_usd = _try_float(b_dict, "limit_usd", "monthly_limit")
         if used_usd is not None and limit_usd is not None:
             extra_note = f"${used_usd:.2f} / ${limit_usd:.2f}"
 
@@ -372,10 +416,43 @@ def _parse_claude_bucket(
             display_name=label,
             window=window,
             remaining_fraction=fraction,
-            reset_time_utc=parse_timestamp(_get_ci(b_dict, "resets_at", "reset_time")),
+            reset_time_utc=reset_dt,
             extra_note=extra_note,
         ),
     )
+
+
+def parse_codex_wham_usage(raw_json: str, fetched_at_utc: Optional[datetime] = None) -> ProviderSnapshot:
+    snap = ProviderSnapshot.create_default(ProviderId.CODEX)
+    snap.source = "codex-api"
+    snap.fetched_at_utc = fetched_at_utc or datetime.now(timezone.utc)
+
+    root = _try_deserialize_dict(raw_json)
+    if root is None:
+        snap.status = ProviderStatus.WAITING_FOR_DATA
+        snap.message_key = "msg_codex_no_limits"
+        snap.message = i18n.t("msg_codex_no_limits")
+        return snap
+
+    plan = _get_str(root, "plan_type", "limit_id")
+    if plan:
+        snap.plan = plan
+
+    rate_limit = _get_ci(root, "rate_limit", "rate_limits")
+    if isinstance(rate_limit, dict):
+        _parse_codex_window(rate_limit, "primary_window", snap, bucket_id="primary")
+        _parse_codex_window(rate_limit, "secondary_window", snap, bucket_id="secondary")
+        if not snap.buckets:
+            _parse_codex_window(rate_limit, "primary", snap, bucket_id="primary")
+            _parse_codex_window(rate_limit, "secondary", snap, bucket_id="secondary")
+
+    if snap.buckets:
+        snap.status = ProviderStatus.OK
+    else:
+        snap.status = ProviderStatus.WAITING_FOR_DATA
+        snap.message_key = "msg_codex_no_limits"
+        snap.message = i18n.t("msg_codex_no_limits")
+    return snap
 
 
 def parse_codex_jsonl_lines(lines: Iterable[str], fetched_at_utc: Optional[datetime] = None) -> ProviderSnapshot:
@@ -401,8 +478,8 @@ def parse_codex_jsonl_lines(lines: Iterable[str], fetched_at_utc: Optional[datet
         if plan:
             snap.plan = plan
 
-        _parse_codex_window(rate_limits, "primary", snap)
-        _parse_codex_window(rate_limits, "secondary", snap)
+        _parse_codex_window(rate_limits, "primary", snap, bucket_id="primary")
+        _parse_codex_window(rate_limits, "secondary", snap, bucket_id="secondary")
 
         if snap.buckets:
             snap.status = ProviderStatus.OK
@@ -414,7 +491,12 @@ def parse_codex_jsonl_lines(lines: Iterable[str], fetched_at_utc: Optional[datet
     return snap
 
 
-def _parse_codex_window(rate_limits: Dict[str, Any], key: str, snap: ProviderSnapshot) -> None:
+def _parse_codex_window(
+    rate_limits: Dict[str, Any],
+    key: str,
+    snap: ProviderSnapshot,
+    bucket_id: Optional[str] = None,
+) -> None:
     win = _get_ci(rate_limits, key)
     if not isinstance(win, dict):
         return
@@ -432,7 +514,13 @@ def _parse_codex_window(rate_limits: Dict[str, Any], key: str, snap: ProviderSna
     else:
         return
 
+    bid = bucket_id or key
     mins = _try_int(win, "window_minutes") or 0
+    if mins <= 0:
+        secs = _try_int(win, "limit_window_seconds") or 0
+        if secs > 0:
+            mins = secs // 60
+
     if 0 < mins <= 360:
         hrs = mins // 60
         label = f"Codex {hrs}h" if hrs > 0 else f"Codex {mins}m"
@@ -444,17 +532,27 @@ def _parse_codex_window(rate_limits: Dict[str, Any], key: str, snap: ProviderSna
         label = f"Codex {mins}m"
         tag = f"{mins}m"
     else:
-        is_sec = key.lower() == "secondary"
+        is_sec = bid.lower() == "secondary"
         label = "Codex Weekly" if is_sec else "Codex 5h"
         tag = "7d" if is_sec else "5h"
+
+    reset_dt = parse_timestamp(_get_ci(win, "resets_at", "reset_at", "reset_time"))
+    if reset_dt is None:
+        reset_after = _try_int(win, "reset_after_seconds")
+        if reset_after is not None and reset_after > 0:
+            reset_dt = datetime.now(timezone.utc) + timedelta(seconds=reset_after)
+
+    if reset_dt is not None and reset_dt <= datetime.now(timezone.utc):
+        fraction = 1.0
+        reset_dt = None
 
     _add_unique_bucket(
         snap,
         QuotaBucket(
-            id=key,
+            id=bid,
             display_name=label,
             window=tag,
             remaining_fraction=fraction,
-            reset_time_utc=parse_timestamp(_get_ci(win, "resets_at", "reset_time")),
+            reset_time_utc=reset_dt,
         ),
     )
