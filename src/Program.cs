@@ -12,13 +12,36 @@ using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 using Drawing = System.Drawing;
 
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2", FrameworkDisplayName = ".NET Framework 4.7.2")]
+
 namespace AIQuotaHUD
 {
     public static class Program
     {
+        private static void EnableLongPaths()
+        {
+            try
+            {
+                Type appCtx = typeof(object).Assembly.GetType("System.AppContext");
+                if (appCtx != null)
+                {
+                    MethodInfo setSwitch = appCtx.GetMethod("SetSwitch", new Type[] { typeof(string), typeof(bool) });
+                    if (setSwitch != null)
+                    {
+                        setSwitch.Invoke(null, new object[] { "Switch.System.IO.BlockLongPaths", false });
+                        setSwitch.Invoke(null, new object[] { "Switch.System.IO.UseLegacyPathHandling", false });
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
         [STAThread]
         public static int Main(string[] args)
         {
+            EnableLongPaths();
             if (args != null && args.Length >= 1)
             {
                 if (string.Equals(args[0], "--self-test", StringComparison.OrdinalIgnoreCase))
@@ -461,6 +484,79 @@ namespace AIQuotaHUD
                 else { failed++; lines.Add("FAIL: Claude OAuth usage parser"); }
             }
             catch (Exception ex) { failed++; lines.Add("FAIL: Claude OAuth usage parser: " + ex.Message); }
+
+            // 21. Claude zero-login local JSONL session tracker
+            try
+            {
+                DateTime nowUtc = DateTime.UtcNow;
+                string ts1 = nowUtc.AddHours(-1).ToString("yyyy-MM-ddTHH:mm:ssZ");
+                string ts2 = nowUtc.AddMinutes(-15).ToString("yyyy-MM-ddTHH:mm:ssZ");
+                string sampleJsonl =
+                    "{\"type\":\"user\",\"timestamp\":\"" + ts1 + "\"}\n" +
+                    "{\"type\":\"assistant\",\"timestamp\":\"" + ts1 + "\",\"message\":{\"id\":\"m1\",\"model\":\"claude-opus-4\",\"usage\":{\"input_tokens\":100,\"output_tokens\":20000,\"cache_creation_input_tokens\":5000,\"cache_read_input_tokens\":100000}}}\n" +
+                    "{\"type\":\"assistant\",\"timestamp\":\"" + ts1 + "\",\"message\":{\"id\":\"m1\",\"model\":\"claude-opus-4\",\"usage\":{\"input_tokens\":100,\"output_tokens\":20000,\"cache_creation_input_tokens\":5000,\"cache_read_input_tokens\":100000}}}\n" +
+                    "{\"type\":\"assistant\",\"timestamp\":\"" + ts2 + "\",\"message\":{\"id\":\"m2\",\"model\":\"claude-opus-4\",\"usage\":{\"input_tokens\":50,\"output_tokens\":25000,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":200000}}}\n";
+
+                HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+                List<ClaudeParser.ClaudeTurnRecord> turns = new List<ClaudeParser.ClaudeTurnRecord>();
+                using (StringReader sr = new StringReader(sampleJsonl))
+                {
+                    ClaudeParser.CollectTurnsFromJsonlStream(sr, nowUtc.AddDays(-7), seen, turns);
+                }
+
+                ProviderSnapshot localCld = ClaudeParser.BuildLocalSessionSnapshot(turns, nowUtc, "claude_pro");
+                bool ok = turns.Count == 2 &&
+                          localCld.Status == ProviderStatus.Ok &&
+                          localCld.Source == "local-est" &&
+                          localCld.Plan == "Pro (Local)" &&
+                          localCld.Buckets.Count == 2 &&
+                          localCld.Buckets[0].Percent > 0 && localCld.Buckets[0].Percent < 100 &&
+                          localCld.Buckets[0].ExtraNote.IndexOf("(est.)") >= 0 &&
+                          localCld.Buckets[0].ResetTimeUtc.HasValue;
+                if (ok) { passed++; lines.Add("PASS: Claude zero-login local JSONL tracker"); }
+                else { failed++; lines.Add("FAIL: Claude zero-login local JSONL tracker"); }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: Claude zero-login local JSONL: " + ex.Message); }
+
+            // 22. Claude long-path (>260 chars) JSONL enumeration
+            try
+            {
+                string tempRoot = Path.Combine(Path.GetTempPath(), "aiqh_lp_" + Guid.NewGuid().ToString("N"));
+                string extRoot = ClaudeProvider.ToExtendedPath(tempRoot);
+                try
+                {
+                    string seg1 = new string('a', 95);
+                    string seg2 = new string('b', 95);
+                    string seg3 = new string('c', 60);
+                    string deepDir = Path.Combine(Path.Combine(Path.Combine(extRoot, seg1), seg2), seg3);
+                    Directory.CreateDirectory(deepDir);
+                    string deepFile = Path.Combine(deepDir, "agent-longpath-test.jsonl");
+                    File.WriteAllText(deepFile, "{\"type\":\"assistant\"}\n", Encoding.UTF8);
+
+                    List<string> found = ClaudeProvider.EnumerateJsonlFilesSafe(tempRoot);
+                    bool hasDeep = found.Count == 1 && deepFile.Length > 270;
+                    DateTime dt = hasDeep ? File.GetLastWriteTimeUtc(found[0]) : DateTime.MinValue;
+                    string readBack = string.Empty;
+                    if (hasDeep)
+                    {
+                        using (FileStream fs = new FileStream(found[0], FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                        using (StreamReader sr = new StreamReader(fs, Encoding.UTF8, true))
+                        {
+                            readBack = sr.ReadToEnd();
+                        }
+                    }
+
+                    bool ok = hasDeep && dt.Year > 2000 && readBack.IndexOf("assistant") >= 0;
+                    if (ok) { passed++; lines.Add("PASS: Claude long-path >260-char JSONL enumeration"); }
+                    else { failed++; lines.Add("FAIL: Claude long-path >260-char JSONL enumeration"); }
+                }
+                finally
+                {
+                    try { if (Directory.Exists(extRoot)) Directory.Delete(extRoot, true); }
+                    catch { }
+                }
+            }
+            catch (Exception ex) { failed++; lines.Add("FAIL: Claude long-path >260-char: " + ex.Message); }
 
             lines.Add(string.Format("SUMMARY: passed={0}, failed={1}", passed, failed));
             WriteReportSafe(reportPath, lines);

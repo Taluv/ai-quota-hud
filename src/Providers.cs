@@ -538,6 +538,202 @@ namespace AIQuotaHUD
             return null;
         }
 
+        private static string ReadPlanTierFromClaudeConfig()
+        {
+            try
+            {
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string cfgPath = Path.Combine(home, ".claude.json");
+                if (!File.Exists(cfgPath)) return string.Empty;
+
+                string raw = CliHelpers.ReadAllTextShared(cfgPath);
+                Dictionary<string, object> root = JsonHelpers.TryDeserializeObject(raw);
+                if (root == null) return string.Empty;
+
+                Dictionary<string, object> oauthAccount = JsonHelpers.GetObject(root, "oauthAccount") as Dictionary<string, object>;
+                if (oauthAccount != null)
+                {
+                    string rateTier = JsonHelpers.GetString(oauthAccount, "userRateLimitTier", "organizationRateLimitTier");
+                    string orgType = JsonHelpers.GetString(oauthAccount, "organizationType");
+                    if (!string.IsNullOrEmpty(rateTier) && rateTier.IndexOf("max", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return rateTier;
+                    }
+                    if (!string.IsNullOrEmpty(orgType))
+                    {
+                        return orgType;
+                    }
+                    return rateTier;
+                }
+            }
+            catch
+            {
+            }
+            return string.Empty;
+        }
+
+        internal static string ToExtendedPath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return path;
+            if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) return path;
+
+            string full = path;
+            try
+            {
+                if (path.Length < 248)
+                {
+                    full = Path.GetFullPath(path);
+                }
+            }
+            catch
+            {
+                full = path;
+            }
+
+            if (full.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                return @"\\?\UNC\" + full.Substring(2);
+            }
+            return @"\\?\" + full;
+        }
+
+        internal static List<string> EnumerateJsonlFilesSafe(string rootDir)
+        {
+            List<string> results = new List<string>();
+            if (string.IsNullOrEmpty(rootDir)) return results;
+
+            string startDir = ToExtendedPath(rootDir);
+            Stack<string> pending = new Stack<string>();
+            HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            pending.Push(startDir);
+            visited.Add(startDir);
+
+            while (pending.Count > 0)
+            {
+                string currentDir = pending.Pop();
+                try
+                {
+                    string[] files = Directory.GetFiles(currentDir, "*.jsonl", SearchOption.TopDirectoryOnly);
+                    if (files != null)
+                    {
+                        for (int i = 0; i < files.Length; i++)
+                        {
+                            results.Add(ToExtendedPath(files[i]));
+                        }
+                    }
+                }
+                catch
+                {
+                    // Skip unreadable directory files without aborting sibling folders
+                }
+
+                try
+                {
+                    string[] subDirs = Directory.GetDirectories(currentDir);
+                    if (subDirs != null)
+                    {
+                        for (int i = 0; i < subDirs.Length; i++)
+                        {
+                            string sub = ToExtendedPath(subDirs[i]);
+                            try
+                            {
+                                if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0)
+                                {
+                                    continue;
+                                }
+                            }
+                            catch
+                            {
+                                // Proceed cautiously if attribute check fails
+                            }
+                            if (visited.Add(sub))
+                            {
+                                pending.Push(sub);
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Skip unreadable subdirectories without aborting sibling folders
+                }
+            }
+
+            return results;
+        }
+
+        private static ProviderSnapshot TryFetchLocalProjectSessions()
+        {
+            try
+            {
+                string projectsDir = Path.Combine(GetClaudeDir(), "projects");
+                if (!Directory.Exists(ToExtendedPath(projectsDir))) return null;
+
+                List<string> rawFiles = EnumerateJsonlFilesSafe(projectsDir);
+                if (rawFiles.Count == 0) return null;
+
+                List<KeyValuePair<string, DateTime>> datedFiles = new List<KeyValuePair<string, DateTime>>();
+                for (int i = 0; i < rawFiles.Count; i++)
+                {
+                    string f = rawFiles[i];
+                    try
+                    {
+                        DateTime mtimeUtc = File.GetLastWriteTimeUtc(f);
+                        if (mtimeUtc.Year > 1601)
+                        {
+                            datedFiles.Add(new KeyValuePair<string, DateTime>(f, mtimeUtc));
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore unreadable file metadata
+                    }
+                }
+
+                if (datedFiles.Count == 0) return null;
+
+                datedFiles.Sort(delegate(KeyValuePair<string, DateTime> a, KeyValuePair<string, DateTime> b)
+                {
+                    return b.Value.CompareTo(a.Value);
+                });
+
+                DateTime utcNow = DateTime.UtcNow;
+                DateTime cutoffUtc = utcNow.AddDays(-7);
+                HashSet<string> seenIds = new HashSet<string>(StringComparer.Ordinal);
+                List<ClaudeParser.ClaudeTurnRecord> turns = new List<ClaudeParser.ClaudeTurnRecord>();
+
+                int maxFiles = Math.Min(datedFiles.Count, 25);
+                for (int i = 0; i < maxFiles; i++)
+                {
+                    KeyValuePair<string, DateTime> entry = datedFiles[i];
+                    if (entry.Value < cutoffUtc) break;
+
+                    try
+                    {
+                        using (FileStream fs = new FileStream(entry.Key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                        using (StreamReader reader = new StreamReader(fs, Encoding.UTF8, true))
+                        {
+                            ClaudeParser.CollectTurnsFromJsonlStream(reader, cutoffUtc, seenIds, turns);
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore unreadable file
+                    }
+                }
+
+                if (turns.Count == 0) return null;
+
+                string planTier = ReadPlanTierFromClaudeConfig();
+                ProviderSnapshot snap = ClaudeParser.BuildLocalSessionSnapshot(turns, utcNow, planTier);
+                return (snap.Status == ProviderStatus.Ok && snap.Buckets.Count > 0) ? snap : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         public ProviderSnapshot Fetch(AppSettings settings)
         {
             string cachePath = AppSettings.GetClaudeCachePath();
@@ -562,7 +758,7 @@ namespace AIQuotaHUD
                 }
                 catch
                 {
-                    // Fall through to OAuth & status checks
+                    // Fall through to OAuth & local session checks
                 }
             }
 
@@ -572,7 +768,18 @@ namespace AIQuotaHUD
                 return oauthSnap;
             }
 
-            if (statuslineParsed != null && (statuslineParsed.Status == ProviderStatus.Ok || statuslineParsed.Status == ProviderStatus.WaitingForData))
+            if (statuslineParsed != null && statuslineParsed.Status == ProviderStatus.Ok)
+            {
+                return statuslineParsed;
+            }
+
+            ProviderSnapshot localSnap = TryFetchLocalProjectSessions();
+            if (localSnap != null && localSnap.Status == ProviderStatus.Ok && localSnap.Buckets.Count > 0)
+            {
+                return localSnap;
+            }
+
+            if (statuslineParsed != null && statuslineParsed.Status == ProviderStatus.WaitingForData)
             {
                 return statuslineParsed;
             }

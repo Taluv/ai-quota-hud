@@ -422,6 +422,160 @@ def _parse_claude_bucket(
     )
 
 
+def _format_compact_tokens(tokens: int) -> str:
+    if tokens >= 1_000_000:
+        return f"{tokens / 1_000_000.0:.1f}M"
+    if tokens >= 1_000:
+        return f"{tokens // 1_000}K"
+    return str(tokens)
+
+
+def _format_local_plan_display(raw_tier: str) -> str:
+    lower = (raw_tier or "").lower()
+    if "20x" in lower:
+        return "Max 20x (Local)"
+    if "5x" in lower or "max" in lower:
+        return "Max (Local)"
+    if "team" in lower:
+        return "Team (Local)"
+    if "pro" in lower:
+        return "Pro (Local)"
+    return "Local Est."
+
+
+def parse_claude_local_sessions(
+    jsonl_paths: Iterable[Path],
+    plan_tier: str = "",
+    utc_now: Optional[datetime] = None,
+) -> ProviderSnapshot:
+    now = utc_now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=7)
+    snap = ProviderSnapshot.create_default(ProviderId.CLAUDE)
+    snap.source = "local-est"
+    snap.fetched_at_utc = now
+    snap.plan = _format_local_plan_display(plan_tier)
+
+    seen_ids = set()
+    turns: List[tuple] = []
+    for path in jsonl_paths:
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fp:
+                for line in fp:
+                    if len(line) < 20 or '"assistant"' not in line or '"usage"' not in line:
+                        continue
+                    try:
+                        root = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(root, dict) or str(root.get("type") or "").lower() != "assistant":
+                        continue
+                    msg = root.get("message")
+                    usage = msg.get("usage") if isinstance(msg, dict) else None
+                    if not isinstance(usage, dict):
+                        continue
+                    ts_dt = parse_timestamp(root.get("timestamp"))
+                    if ts_dt is None or ts_dt < cutoff:
+                        continue
+                    uid = str(msg.get("id") or root.get("uuid") or "")
+                    if uid:
+                        if uid in seen_ids:
+                            continue
+                        seen_ids.add(uid)
+                    inp = int(usage.get("input_tokens") or 0)
+                    outp = int(usage.get("output_tokens") or 0)
+                    cc = int(usage.get("cache_creation_input_tokens") or 0)
+                    cr = int(usage.get("cache_read_input_tokens") or 0)
+                    turns.append((ts_dt, inp, outp, cc, cr))
+        except Exception:
+            continue
+
+    if not turns:
+        snap.status = ProviderStatus.WAITING_FOR_DATA
+        snap.message_key = "msg_claude_waiting"
+        snap.message = i18n.t("msg_claude_waiting")
+        return snap
+
+    turns.sort(key=lambda t: t[0])
+
+    weekly_weighted = 0.0
+    weekly_out = 0
+    weekly_turns = 0
+    earliest_weekly = turns[0][0]
+
+    block_start: Optional[datetime] = None
+    block_end: Optional[datetime] = None
+    block_weighted = 0.0
+    block_out = 0
+    block_turns = 0
+
+    for ts_dt, inp, outp, cc, cr in turns:
+        w = outp + 0.15 * inp + 0.05 * cc + 0.001 * cr
+        weekly_weighted += w
+        weekly_out += outp
+        weekly_turns += 1
+        if block_start is None or (block_end is not None and ts_dt >= block_end):
+            block_start = ts_dt
+            block_end = block_start + timedelta(hours=5)
+            block_weighted = w
+            block_out = outp
+            block_turns = 1
+        else:
+            block_weighted += w
+            block_out += outp
+            block_turns += 1
+
+    tier_low = (plan_tier or "").lower()
+    if "20x" in tier_low:
+        budget_5h, budget_7d = 2_250_000.0, 16_000_000.0
+    elif "5x" in tier_low or "max" in tier_low:
+        budget_5h, budget_7d = 1_100_000.0, 7_500_000.0
+    else:
+        budget_5h, budget_7d = 450_000.0, 3_200_000.0
+
+    def _clamp(raw: float, active: bool) -> float:
+        if not active:
+            return 1.0
+        return max(0.02, min(1.0, raw))
+
+    if block_end is not None and block_end > now:
+        rem_5h = _clamp(1.0 - (block_weighted / budget_5h), block_turns > 0)
+        reset_5h: Optional[datetime] = block_end
+        note_5h = f"{block_turns} turns · {_format_compact_tokens(block_out)} out (est.)"
+    else:
+        rem_5h = 1.0
+        reset_5h = None
+        note_5h = "est."
+
+    rem_7d = _clamp(1.0 - (weekly_weighted / budget_7d), weekly_turns > 0)
+    reset_7d = earliest_weekly + timedelta(days=7)
+    note_7d = f"{weekly_turns} turns · {_format_compact_tokens(weekly_out)} out (est.)"
+
+    _add_unique_bucket(
+        snap,
+        QuotaBucket(
+            id="five_hour",
+            display_name="Claude 5h",
+            window="5h",
+            remaining_fraction=rem_5h,
+            reset_time_utc=reset_5h,
+            extra_note=note_5h,
+        ),
+    )
+    _add_unique_bucket(
+        snap,
+        QuotaBucket(
+            id="seven_day",
+            display_name="Claude Weekly",
+            window="7d",
+            remaining_fraction=rem_7d,
+            reset_time_utc=reset_7d,
+            extra_note=note_7d,
+        ),
+    )
+    snap.status = ProviderStatus.OK
+    return snap
+
+
 def parse_codex_wham_usage(raw_json: str, fetched_at_utc: Optional[datetime] = None) -> ProviderSnapshot:
     snap = ProviderSnapshot.create_default(ProviderId.CODEX)
     snap.source = "codex-api"

@@ -25,6 +25,7 @@ from .models import (
 )
 from .parsers import (
     parse_antigravity,
+    parse_claude_local_sessions,
     parse_claude_oauth_usage,
     parse_claude_statusline,
     parse_codex_jsonl_lines,
@@ -318,6 +319,65 @@ class ClaudeProvider:
                     pass
         return None
 
+    @staticmethod
+    def _to_extended_path(path: Path) -> Path:
+        raw = str(path)
+        if os.name != "nt" or raw.startswith("\\\\?\\"):
+            return path
+        try:
+            resolved = os.path.abspath(raw) if len(raw) < 248 else raw
+        except OSError:
+            resolved = raw
+        if resolved.startswith("\\\\"):
+            return Path("\\\\?\\UNC\\" + resolved[2:])
+        return Path("\\\\?\\" + resolved)
+
+    @staticmethod
+    def _read_plan_tier_from_claude_config() -> str:
+        try:
+            cfg = Path.home() / ".claude.json"
+            if not cfg.is_file():
+                return ""
+            data = json.loads(cfg.read_text(encoding="utf-8", errors="replace"))
+            oa = data.get("oauthAccount") or {}
+            rate_tier = str(oa.get("userRateLimitTier") or oa.get("organizationRateLimitTier") or "")
+            org_type = str(oa.get("organizationType") or "")
+            if "max" in rate_tier.lower():
+                return rate_tier
+            return org_type or rate_tier
+        except Exception:
+            return ""
+
+    @classmethod
+    def _try_fetch_local_project_sessions(cls) -> Optional[ProviderSnapshot]:
+        try:
+            projects_dir = cls._to_extended_path(cls._claude_dir() / "projects")
+            if not projects_dir.is_dir():
+                return None
+            cutoff_ts = datetime.now(timezone.utc).timestamp() - 7 * 86400
+            dated_files: List[Tuple[float, Path]] = []
+            for root, _, names in os.walk(str(projects_dir)):
+                for name in names:
+                    if not name.lower().endswith(".jsonl"):
+                        continue
+                    fp = cls._to_extended_path(Path(root) / name)
+                    try:
+                        mtime = fp.stat().st_mtime
+                        if mtime >= cutoff_ts:
+                            dated_files.append((mtime, fp))
+                    except OSError:
+                        continue
+            dated_files.sort(key=lambda item: item[0], reverse=True)
+            files = [item[1] for item in dated_files[:25]]
+            if not files:
+                return None
+            snap = parse_claude_local_sessions(files, plan_tier=cls._read_plan_tier_from_claude_config())
+            if snap.status == ProviderStatus.OK and snap.buckets:
+                return snap
+        except Exception:
+            pass
+        return None
+
     def fetch(self, settings: Optional[AppSettings] = None) -> ProviderSnapshot:
         cache_path = get_claude_cache_path()
         parsed_statusline: Optional[ProviderSnapshot] = None
@@ -337,7 +397,14 @@ class ClaudeProvider:
         if oauth_snap is not None and oauth_snap.status == ProviderStatus.OK and oauth_snap.buckets:
             return oauth_snap
 
-        if parsed_statusline is not None and parsed_statusline.status in (ProviderStatus.OK, ProviderStatus.WAITING_FOR_DATA):
+        if parsed_statusline is not None and parsed_statusline.status == ProviderStatus.OK:
+            return parsed_statusline
+
+        local_snap = self._try_fetch_local_project_sessions()
+        if local_snap is not None and local_snap.status == ProviderStatus.OK and local_snap.buckets:
+            return local_snap
+
+        if parsed_statusline is not None and parsed_statusline.status == ProviderStatus.WAITING_FOR_DATA:
             return parsed_statusline
 
         if not self.is_installed():
