@@ -553,7 +553,7 @@ namespace AIQuotaHUD
 
     public class AppSettings
     {
-        public const string AppVersion = "1.2.1";
+        public const string AppVersion = "1.2.2";
         private const string RunRegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string StartupApprovedRunKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
         private const string RunValueName = "AIQuotaHUD";
