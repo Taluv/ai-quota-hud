@@ -16,9 +16,9 @@ on:
         required: false
         default: "Taluv"
       version:
-        description: "4-part MSIX version (e.g. 1.2.2.0)"
+        description: "4-part MSIX version (e.g. 1.2.3.0)"
         required: false
-        default: "1.2.2.0"
+        default: "1.2.3.0"
   push:
     tags:
       - "v*"
@@ -62,7 +62,7 @@ jobs:
           } elseif ("${{ github.ref_name }}" -match "^v(\d+\.\d+\.\d+)$") {
             "$($Matches[1]).0"
           } else {
-            "1.2.2.0"
+            "1.2.3.0"
           }
 
           Write-Host "Building MSIX with Identity=$identity Publisher=$publisher Version=$version"

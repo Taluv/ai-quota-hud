@@ -12,7 +12,7 @@ from typing import List, Optional
 
 from . import i18n
 
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 
 
 class ProviderId(str, Enum):
@@ -433,7 +433,7 @@ class AppSettings:
     compact_mode: bool = False
     active_tab: str = "All"
     enable_antigravity: bool = True
-    enable_claude: bool = True
+    enable_claude: bool = False
     enable_codex: bool = True
     demo_mode: bool = False
     agy_path: str = ""

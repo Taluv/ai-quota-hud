@@ -553,7 +553,7 @@ namespace AIQuotaHUD
 
     public class AppSettings
     {
-        public const string AppVersion = "1.2.2";
+        public const string AppVersion = "1.2.3";
         private const string RunRegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string StartupApprovedRunKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
         private const string RunValueName = "AIQuotaHUD";
@@ -592,7 +592,7 @@ namespace AIQuotaHUD
             _compactMode = false;
             _activeTab = "All";
             _enableAntigravity = true;
-            _enableClaude = true;
+            _enableClaude = false;
             _enableCodex = true;
             _onlyShowWhenAiAppRunning = false;
             _demoMode = false;

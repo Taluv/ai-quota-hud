@@ -17,7 +17,6 @@ from ai_quota_hud.companion_server import CompanionServer  # noqa: E402
 from ai_quota_hud.models import AppSettings, MultiQuotaSnapshot, ProviderId, ProviderSnapshot, ProviderStatus, QuotaBucket  # noqa: E402
 from ai_quota_hud.parsers import (  # noqa: E402
     parse_antigravity,
-    parse_claude_local_sessions,
     parse_claude_oauth_usage,
     parse_claude_statusline,
     parse_codex_jsonl_lines,
@@ -418,40 +417,6 @@ class TestCore(unittest.TestCase):
         self.assertEqual(snap.source, "oauth")
         self.assertEqual(snap.plan, "max")
         self.assertEqual([b.percent for b in snap.buckets], [67, 87])
-
-    def test_claude_local_jsonl_sessions_zero_login(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / "session.jsonl"
-            now = datetime.now(timezone.utc)
-            ts1 = (now - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
-            ts2 = (now - timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
-            rows = [
-                {"type": "user", "timestamp": ts1},
-                {
-                    "type": "assistant",
-                    "timestamp": ts1,
-                    "message": {"id": "m1", "model": "claude-opus-4", "usage": {"input_tokens": 100, "output_tokens": 20000, "cache_creation_input_tokens": 5000, "cache_read_input_tokens": 100000}},
-                },
-                {
-                    "type": "assistant",
-                    "timestamp": ts1,
-                    "message": {"id": "m1", "model": "claude-opus-4", "usage": {"input_tokens": 100, "output_tokens": 20000, "cache_creation_input_tokens": 5000, "cache_read_input_tokens": 100000}},
-                },
-                {
-                    "type": "assistant",
-                    "timestamp": ts2,
-                    "message": {"id": "m2", "model": "claude-opus-4", "usage": {"input_tokens": 50, "output_tokens": 25000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 200000}},
-                },
-            ]
-            p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-            snap = parse_claude_local_sessions([p], plan_tier="claude_pro", utc_now=now)
-            self.assertEqual(snap.status, ProviderStatus.OK)
-            self.assertEqual(snap.source, "local-est")
-            self.assertEqual(snap.plan, "Pro (Local)")
-            self.assertEqual(len(snap.buckets), 2)
-            self.assertGreater(snap.buckets[0].percent, 0)
-            self.assertLess(snap.buckets[0].percent, 100)
-            self.assertIn("(est.)", snap.buckets[0].extra_note)
 
 
 if __name__ == "__main__":

@@ -487,12 +487,23 @@ namespace AIQuotaHUD
             RaiseSettingsChanged();
         }
 
+        private bool IsTabEnabled(string tabKey)
+        {
+            if (_settings.DemoMode) return true;
+            if (string.Equals(tabKey, "Antigravity", StringComparison.OrdinalIgnoreCase)) return _settings.EnableAntigravity;
+            if (string.Equals(tabKey, "Claude", StringComparison.OrdinalIgnoreCase)) return _settings.EnableClaude;
+            if (string.Equals(tabKey, "Codex", StringComparison.OrdinalIgnoreCase)) return _settings.EnableCodex;
+            return true;
+        }
+
         private void UpdateTabHighlight()
         {
-            string active = _settings.ActiveTab;
+            string active = IsTabEnabled(_settings.ActiveTab) ? _settings.ActiveTab : "All";
             foreach (KeyValuePair<string, Border> kv in _tabBorders)
             {
-                bool isSelected = string.Equals(kv.Key, active, StringComparison.OrdinalIgnoreCase);
+                bool enabled = IsTabEnabled(kv.Key);
+                kv.Value.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+                bool isSelected = enabled && string.Equals(kv.Key, active, StringComparison.OrdinalIgnoreCase);
                 kv.Value.Background = isSelected ? CreateBrush("#22FFFFFF") : CreateBrush("#0DFFFFFF");
                 TextBlock lbl = _tabLabels[kv.Key];
                 lbl.Foreground = isSelected ? CreateBrush("#F8FAFC") : CreateBrush("#94A3B8");
@@ -745,7 +756,8 @@ namespace AIQuotaHUD
                 return;
             }
 
-            bool isAllTab = string.Equals(_settings.ActiveTab, "All", StringComparison.OrdinalIgnoreCase);
+            string effectiveTab = IsTabEnabled(_settings.ActiveTab) ? _settings.ActiveTab : "All";
+            bool isAllTab = string.Equals(effectiveTab, "All", StringComparison.OrdinalIgnoreCase);
             for (int i = 0; i < visibleProviders.Count; i++)
             {
                 AddProviderCard(visibleProviders[i], i > 0, isAllTab);
@@ -755,7 +767,7 @@ namespace AIQuotaHUD
         private List<ProviderSnapshot> GetVisibleProvidersForTab()
         {
             List<ProviderSnapshot> list = new List<ProviderSnapshot>();
-            string tab = _settings.ActiveTab;
+            string tab = IsTabEnabled(_settings.ActiveTab) ? _settings.ActiveTab : "All";
 
             for (int i = 0; i < _snapshot.Providers.Count; i++)
             {

@@ -370,30 +370,7 @@ namespace AIQuotaHUD
 
         public static string FindClaudeExecutable()
         {
-            string onPath = CliHelpers.FindOnPath("claude.exe", "claude.cmd", "claude");
-            if (!string.IsNullOrEmpty(onPath)) return onPath;
-
-            try
-            {
-                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-                string bundledRoot = Path.Combine(appData, @"Claude\claude-code");
-                if (Directory.Exists(bundledRoot))
-                {
-                    string[] exes = Directory.GetFiles(bundledRoot, "claude.exe", SearchOption.AllDirectories);
-                    if (exes.Length > 0)
-                    {
-                        Array.Sort(exes, delegate(string a, string b)
-                        {
-                            return File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a));
-                        });
-                        return exes[0];
-                    }
-                }
-            }
-            catch
-            {
-            }
-            return string.Empty;
+            return CliHelpers.FindOnPath("claude.exe", "claude.cmd", "claude");
         }
 
         public static bool HasOAuthCredentials()
@@ -452,8 +429,9 @@ namespace AIQuotaHUD
 
         public static bool IsInstalled()
         {
-            if (Directory.Exists(GetClaudeDir())) return true;
-            return !string.IsNullOrEmpty(FindClaudeExecutable());
+            if (!string.IsNullOrEmpty(FindClaudeExecutable())) return true;
+            if (HasOAuthCredentials()) return true;
+            return IsBridgeConfigured();
         }
 
         public static bool IsBridgeConfigured()
@@ -560,92 +538,6 @@ namespace AIQuotaHUD
             return null;
         }
 
-        private static string ReadPlanTierFromClaudeConfig()
-        {
-            try
-            {
-                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                string cfgPath = Path.Combine(home, ".claude.json");
-                if (!File.Exists(cfgPath)) return string.Empty;
-
-                string raw = CliHelpers.ReadAllTextShared(cfgPath);
-                Dictionary<string, object> root = JsonHelpers.TryDeserializeObject(raw);
-                if (root == null) return string.Empty;
-
-                Dictionary<string, object> oauthAccount = JsonHelpers.GetObject(root, "oauthAccount") as Dictionary<string, object>;
-                if (oauthAccount != null)
-                {
-                    string rateTier = JsonHelpers.GetString(oauthAccount, "userRateLimitTier", "organizationRateLimitTier");
-                    string orgType = JsonHelpers.GetString(oauthAccount, "organizationType");
-                    if (!string.IsNullOrEmpty(rateTier) && rateTier.IndexOf("max", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        return rateTier;
-                    }
-                    if (!string.IsNullOrEmpty(orgType))
-                    {
-                        return orgType;
-                    }
-                    return rateTier;
-                }
-            }
-            catch
-            {
-            }
-            return string.Empty;
-        }
-
-        private static ProviderSnapshot TryFetchLocalProjectSessions()
-        {
-            try
-            {
-                string projectsDir = Path.Combine(GetClaudeDir(), "projects");
-                if (!Directory.Exists(projectsDir)) return null;
-
-                string[] files = Directory.GetFiles(projectsDir, "*.jsonl", SearchOption.AllDirectories);
-                if (files.Length == 0) return null;
-
-                Array.Sort(files, delegate(string a, string b)
-                {
-                    return File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a));
-                });
-
-                DateTime utcNow = DateTime.UtcNow;
-                DateTime cutoffUtc = utcNow.AddDays(-7);
-                HashSet<string> seenIds = new HashSet<string>(StringComparer.Ordinal);
-                List<ClaudeParser.ClaudeTurnRecord> turns = new List<ClaudeParser.ClaudeTurnRecord>();
-
-                int maxFiles = Math.Min(files.Length, 15);
-                for (int i = 0; i < maxFiles; i++)
-                {
-                    string f = files[i];
-                    if (File.GetLastWriteTimeUtc(f) < cutoffUtc) break;
-
-                    try
-                    {
-                        using (FileStream fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                        using (StreamReader reader = new StreamReader(fs, Encoding.UTF8, true))
-                        {
-                            ClaudeParser.CollectTurnsFromJsonlStream(reader, cutoffUtc, seenIds, turns);
-                        }
-                    }
-                    catch
-                    {
-                        // Ignore unreadable file
-                    }
-                }
-
-                if (turns.Count == 0) return null;
-
-                string planTier = ReadPlanTierFromClaudeConfig();
-                ProviderSnapshot snap = ClaudeParser.BuildLocalSessionSnapshot(turns, utcNow, planTier);
-                return (snap.Status == ProviderStatus.Ok && snap.Buckets.Count > 0) ? snap : null;
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
         public ProviderSnapshot Fetch(AppSettings settings)
         {
             string cachePath = AppSettings.GetClaudeCachePath();
@@ -670,7 +562,7 @@ namespace AIQuotaHUD
                 }
                 catch
                 {
-                    // Fall through to OAuth & local session checks
+                    // Fall through to OAuth & status checks
                 }
             }
 
@@ -680,18 +572,7 @@ namespace AIQuotaHUD
                 return oauthSnap;
             }
 
-            if (statuslineParsed != null && statuslineParsed.Status == ProviderStatus.Ok)
-            {
-                return statuslineParsed;
-            }
-
-            ProviderSnapshot localSnap = TryFetchLocalProjectSessions();
-            if (localSnap != null && localSnap.Status == ProviderStatus.Ok && localSnap.Buckets.Count > 0)
-            {
-                return localSnap;
-            }
-
-            if (statuslineParsed != null && statuslineParsed.Status == ProviderStatus.WaitingForData)
+            if (statuslineParsed != null && (statuslineParsed.Status == ProviderStatus.Ok || statuslineParsed.Status == ProviderStatus.WaitingForData))
             {
                 return statuslineParsed;
             }

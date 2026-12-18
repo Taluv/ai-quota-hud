@@ -2,7 +2,7 @@ param(
     [string]$IdentityName = "Taluv.AIQuotaHUD",
     [string]$Publisher = "CN=Taluv",
     [string]$PublisherDisplayName = "Taluv",
-    [string]$Version = "1.2.2.0",
+    [string]$Version = "1.2.3.0",
     [switch]$SkipBuild,
     [switch]$StageOnly,
     [switch]$SelfSign

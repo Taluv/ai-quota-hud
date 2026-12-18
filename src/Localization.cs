@@ -230,7 +230,7 @@ namespace AIQuotaHUD
             en["msg_agy_read_fail"] = "Could not read quota from agy.";
             en["msg_claude_not_installed"] = "Claude Code not detected on this machine.";
             en["msg_claude_needs_setup"] = "Claude Code statusLine not connected yet.";
-            en["msg_claude_waiting"] = "Using Claude Desktop? Click 'Login Claude' once, or chat in Claude CLI.";
+            en["msg_claude_waiting"] = "Bridge connected — send 1 chat turn in Claude Code CLI.";
             en["msg_claude_first_turn"] = "Claude connected — quota appears after first turn.";
             en["msg_claude_wait_limits"] = "Claude connected — waiting for rate_limits.";
             en["msg_claude_invalid"] = "Invalid Claude statusLine payload.";
@@ -352,7 +352,7 @@ namespace AIQuotaHUD
             vi["msg_agy_read_fail"] = "Không đọc được quota từ agy.";
             vi["msg_claude_not_installed"] = "Chưa phát hiện Claude Code trên máy.";
             vi["msg_claude_needs_setup"] = "Chưa nối statusLine của Claude Code.";
-            vi["msg_claude_waiting"] = "Dùng Claude Desktop? Bấm 'Đăng nhập Claude' (1 lần), hoặc chat trong CLI.";
+            vi["msg_claude_waiting"] = "Đã nối bridge — chat 1 lượt trong Claude Code CLI để hiện quota.";
             vi["msg_claude_first_turn"] = "Đã kết nối Claude — sẽ hiện quota sau lượt chat đầu tiên.";
             vi["msg_claude_wait_limits"] = "Đã kết nối Claude — đang chờ dữ liệu rate_limits.";
             vi["msg_claude_invalid"] = "Dữ liệu Claude statusLine không hợp lệ.";
